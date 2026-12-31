@@ -60,6 +60,7 @@
     }
     .pill.ok { color: #86efac; border-color: rgba(34,197,94,0.35); }
     .pill.off { color: #fcd34d; border-color: rgba(245,158,11,0.35); }
+    .pill.alert { color: #fecaca; background: rgba(220, 38, 38, 0.35); border-color: rgba(248, 113, 113, 0.7); }
 
     main {
       flex: 1;
@@ -158,6 +159,15 @@
     }
     .sq.sel { box-shadow: inset 0 0 0 4px var(--accent); background: var(--sel-sq) !important; }
     .sq.last { background: var(--last-sq) !important; }
+    .sq.in-check {
+      background: radial-gradient(circle, rgba(239, 68, 68, 0.94) 0%, rgba(185, 28, 28, 0.8) 65%, rgba(127, 29, 29, 0.88) 100%) !important;
+      box-shadow: inset 0 0 0 3px #fecaca, 0 0 18px rgba(239, 68, 68, 0.8);
+      animation: checkPulse 0.9s infinite alternate;
+    }
+    @keyframes checkPulse {
+      from { filter: brightness(1); }
+      to { filter: brightness(1.25); }
+    }
     .sq.hint-from { box-shadow: inset 0 0 0 4px #22c55e; }
     .sq.hint-to { box-shadow: inset 0 0 0 4px #f59e0b; background: rgba(245, 158, 11, 0.35) !important; }
     .sq.legal::after {
@@ -258,6 +268,15 @@
       font-size: 13px;
       z-index: 60;
       max-width: 92vw;
+      text-align: center;
+    }
+    .banner-end {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(79, 140, 255, 0.16);
+      border: 1px solid rgba(79, 140, 255, 0.45);
+      font-weight: 700;
       text-align: center;
     }
   </style>
@@ -363,6 +382,7 @@
         <div class="board-stage">
           <div id="board" class="board-wrap"></div>
         </div>
+        <div id="endBanner" class="banner-end hidden"></div>
         <div class="row" style="margin-top:12px">
           <div class="muted" id="gameStatus">Партия идёт</div>
           <div class="muted" id="moveCount">Ходов: 0</div>
@@ -540,7 +560,7 @@
       el.textContent = msg;
       el.classList.remove("hidden");
       clearTimeout(toast._t);
-      toast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+      toast._t = setTimeout(() => el.classList.add("hidden"), 2800);
     }
 
     function normNick(nick) {
@@ -727,6 +747,7 @@
       moves: 0,
       lastMove: null,
       status: "active",
+      endReason: null,
       settled: false,
       oppName: "Бот",
       roomId: null,
@@ -798,6 +819,59 @@
       return next;
     }
 
+    function findKing(board, color) {
+      for (let r = 0; r < 8; r++)
+        for (let c = 0; c < 8; c++)
+          if (board[r][c] === color + "K") return [r, c];
+      return null;
+    }
+
+    function isSquareAttacked(board, tr, tc, byColor) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p || p[0] !== byColor) continue;
+          if (p[1] === "P") {
+            const dir = byColor === "w" ? -1 : 1;
+            if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true;
+          } else {
+            const moves = pseudoMoves(board, r, c);
+            if (moves.some(([mr, mc]) => mr === tr && mc === tc)) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function isKingInCheck(board, color) {
+      const k = findKing(board, color);
+      if (!k) return false;
+      const enemy = color === "w" ? "b" : "w";
+      return isSquareAttacked(board, k[0], k[1], enemy);
+    }
+
+    function getSafeLegalMoves(board, r, c) {
+      const p = board[r][c];
+      if (!p) return [];
+      const color = p[0];
+      return pseudoMoves(board, r, c).filter(([tr, tc]) => {
+        const next = applyMoveOnBoard(board, r, c, tr, tc);
+        return !isKingInCheck(next, color);
+      });
+    }
+
+    function hasAnySafeMove(board, color) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (p && p[0] === color && getSafeLegalMoves(board, r, c).length > 0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     function botChooseMove(board, lvl) {
       const val = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 100 };
       const all = [];
@@ -805,9 +879,11 @@
         for (let c = 0; c < 8; c++) {
           const p = board[r][c];
           if (p && p[0] === "b") {
-            for (const [tr, tc] of pseudoMoves(board, r, c)) {
+            for (const [tr, tc] of getSafeLegalMoves(board, r, c)) {
               const target = board[tr][tc];
+              const next = applyMoveOnBoard(board, r, c, tr, tc);
               let score = target ? (val[target[1]] || 0) * 10 : 0;
+              if (isKingInCheck(next, "w")) score += 8;
               if (lvl === 1) score += Math.random() * 12;
               if (lvl === 2) score += Math.random() * 3;
               if (lvl === 3) score += (tr === 7 ? 4 : 0) + Math.random() * 0.6;
@@ -832,30 +908,6 @@
       [50,50,50,50,50,50,50,50],
       [0,0,0,0,0,0,0,0]
     ];
-
-    function findKing(board, color) {
-      for (let r = 0; r < 8; r++)
-        for (let c = 0; c < 8; c++)
-          if (board[r][c] === color + "K") return [r, c];
-      return null;
-    }
-
-    function isSquareAttacked(board, tr, tc, byColor) {
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          const p = board[r][c];
-          if (!p || p[0] !== byColor) continue;
-          if (p[1] === "P") {
-            const dir = byColor === "w" ? -1 : 1;
-            if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true;
-          } else {
-            const moves = pseudoMoves(board, r, c);
-            if (moves.some(([mr, mc]) => mr === tr && mc === tc)) return true;
-          }
-        }
-      }
-      return false;
-    }
 
     function evalBoard(board, perspective) {
       let score = 0;
@@ -944,7 +996,7 @@
         for (let c = 0; c < 8; c++) {
           const p = game.board[r][c];
           if (!p || p[0] !== side) continue;
-          for (const [tr, tc] of pseudoMoves(game.board, r, c)) {
+          for (const [tr, tc] of getSafeLegalMoves(game.board, r, c)) {
             const target = game.board[tr][tc];
             const next = applyMoveOnBoard(game.board, r, c, tr, tc);
             let score = minimax(next, 2, -Infinity, Infinity, false, side);
@@ -958,16 +1010,17 @@
             }
 
             const targets = countAttackedHighValue(next, side);
-            const oppKing = findKing(next, opp);
-            const givesCheck = oppKing && isSquareAttacked(next, oppKing[0], oppKing[1], side);
-            if (givesCheck) score += 120;
+            const oppInCheck = isKingInCheck(next, opp);
+            const oppHasMoves = hasAnySafeMove(next, opp);
+            if (oppInCheck && !oppHasMoves) score += 50000;
+            else if (oppInCheck) score += 160;
             if (targets.length >= 2) score += 180;
 
             let reason = "Сильный позиционный ход";
-            if (target && target[1] === "K") reason = "Мат / взятие короля";
-            else if (givesCheck && targets.length >= 2) reason = "Шах + двойной удар";
+            if (oppInCheck && !oppHasMoves) reason = "МАТ сопернику!";
+            else if (oppInCheck && targets.length >= 2) reason = "Шах + двойной удар";
             else if (targets.length >= 2) reason = "Вилка / атака нескольких фигур";
-            else if (givesCheck) reason = "Темповый шах";
+            else if (oppInCheck) reason = "Темповый шах";
             else if (target) reason = `Взятие (${target[1]}) с перевесом`;
 
             if (!best || score > best.score) best = { fr: r, fc: c, tr, tc, score, reason };
@@ -985,10 +1038,11 @@
         : "Нет ходов";
     }
 
-    function settleMatch(outcome) {
+    function settleMatch(outcome, reason = null) {
       if (game.settled) return;
       game.settled = true;
       game.status = outcome;
+      game.endReason = reason;
       coachHint = null;
 
       let delta = 0;
@@ -1010,6 +1064,7 @@
         opp: game.oppName,
         mode: game.mode,
         outcome,
+        reason,
         delta,
         ts: Date.now()
       });
@@ -1023,16 +1078,41 @@
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
           status: "finished",
           outcomeForWhite: game.myColor === "w" ? outcome : null,
+          endReason: reason,
           finishedAt: Date.now()
         }).catch(() => {});
       }
 
       renderGameControls();
-      toast(
-        outcome === "win" ? `Победа (${delta >= 0 ? "+" : ""}${delta} MMR)` :
-        outcome === "loss" ? `Поражение (${delta} MMR)` :
-        outcome === "draw" ? "Ничья" : "Партия завершена"
-      );
+      const label = reason === "mate"
+        ? (outcome === "win" ? "МАТ! Победа" : "МАТ! Поражение")
+        : reason === "stalemate" ? "ПАТ! Ничья"
+        : outcome === "win" ? "Победа"
+        : outcome === "loss" ? "Поражение" : "Ничья";
+      toast(`${label} (${delta >= 0 ? "+" : ""}${delta} MMR)`);
+    }
+
+    function checkGameEndAfterMove() {
+      if (game.status !== "active") return false;
+      const sideToMove = game.turn;
+      const inCheck = isKingInCheck(game.board, sideToMove);
+      const canMove = hasAnySafeMove(game.board, sideToMove);
+
+      if (!canMove) {
+        if (inCheck) {
+          const mySide = game.mode === "bot" ? "w" : game.myColor;
+          const outcome = sideToMove === mySide ? "loss" : "win";
+          settleMatch(outcome, "mate");
+        } else {
+          settleMatch("draw", "stalemate");
+        }
+        return true;
+      }
+
+      if (inCheck) {
+        toast(sideToMove === "w" ? "ШАХ белым!" : "ШАХ чёрным!");
+      }
+      return false;
     }
 
     function executeMove(fr, fc, tr, tc) {
@@ -1046,20 +1126,42 @@
       legalMoves = [];
       coachHint = null;
 
+      if (capturedKing) {
+        const outcome = game.mode === "bot" ? (game.board[tr][tc][0] === "w" ? "win" : "loss") : "win";
+        if (game.mode === "online" && dbOnline && game.roomId) {
+          db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
+            board: game.board,
+            turn: game.turn,
+            moves: game.moves,
+            lastMove: game.lastMove,
+            status: "finished",
+            winner: game.myColor,
+            endReason: "mate",
+            updatedAt: Date.now()
+          }).catch(() => {});
+        }
+        settleMatch(outcome, "mate");
+        renderBoard();
+        return;
+      }
+
+      const ended = checkGameEndAfterMove();
+
       if (game.mode === "online" && dbOnline && game.roomId) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
           board: game.board,
           turn: game.turn,
           moves: game.moves,
           lastMove: game.lastMove,
-          status: capturedKing ? "finished" : "active",
-          winner: capturedKing ? game.myColor : null,
+          status: ended ? "finished" : "active",
+          winner: ended && game.status === "win" ? game.myColor : (ended && game.status === "loss" ? (game.myColor === "w" ? "b" : "w") : null),
+          draw: ended && game.status === "draw" ? true : null,
+          endReason: ended ? game.endReason : null,
           updatedAt: Date.now()
         }).catch(() => {});
       }
 
-      if (capturedKing) {
-        settleMatch(game.mode === "bot" ? (game.board[tr][tc][0] === "w" ? "win" : "loss") : "win");
+      if (ended) {
         renderBoard();
         return;
       }
@@ -1072,7 +1174,7 @@
           setTimeout(() => {
             if (game.status !== "active" || game.turn !== "b") return;
             const bm = botChooseMove(game.board, game.botLvl);
-            if (!bm) { settleMatch("win"); return; }
+            if (!bm) { settleMatch("win", "mate"); renderBoard(); return; }
             const bTarget = game.board[bm.tr][bm.tc];
             const kingTaken = bTarget && bTarget[1] === "K";
             game.board = applyMoveOnBoard(game.board, bm.fr, bm.fc, bm.tr, bm.tc);
@@ -1081,8 +1183,13 @@
             game.turn = "w";
             localStorage.setItem(STORAGE_KEYS.save, JSON.stringify(game));
             refreshCoachHint();
+            if (kingTaken) {
+              settleMatch("loss", "mate");
+              renderBoard();
+              return;
+            }
+            checkGameEndAfterMove();
             renderBoard();
-            if (kingTaken) settleMatch("loss");
           }, 260);
         }
       } else {
@@ -1094,6 +1201,11 @@
       const wrap = document.getElementById("board");
       wrap.innerHTML = "";
       const flip = game.myColor === "b";
+
+      const wInCheck = isKingInCheck(game.board, "w");
+      const bInCheck = isKingInCheck(game.board, "b");
+      const wKing = findKing(game.board, "w");
+      const bKing = findKing(game.board, "b");
 
       for (let vr = 0; vr < 8; vr++) {
         for (let vc = 0; vc < 8; vc++) {
@@ -1108,6 +1220,8 @@
             (game.lastMove.fr === r && game.lastMove.fc === c) ||
             (game.lastMove.tr === r && game.lastMove.tc === c)
           )) sq.classList.add("last");
+          if (wInCheck && wKing && wKing[0] === r && wKing[1] === c) sq.classList.add("in-check");
+          if (bInCheck && bKing && bKing[0] === r && bKing[1] === c) sq.classList.add("in-check");
           if (adminUnlocked && coachHint) {
             if (coachHint.fr === r && coachHint.fc === c) sq.classList.add("hint-from");
             if (coachHint.tr === r && coachHint.tc === c) sq.classList.add("hint-to");
@@ -1122,16 +1236,44 @@
         }
       }
 
-      document.getElementById("turnBadge").textContent = game.turn === "w" ? "Ход белых" : "Ход чёрных";
+      const sideInCheck = game.status === "active" && (game.turn === "w" ? wInCheck : bInCheck);
+      const turnBadge = document.getElementById("turnBadge");
+      turnBadge.textContent = sideInCheck
+        ? (game.turn === "w" ? "ШАХ белым!" : "ШАХ чёрным!")
+        : (game.turn === "w" ? "Ход белых" : "Ход чёрных");
+      turnBadge.className = sideInCheck ? "pill alert" : "pill";
+
       document.getElementById("moveCount").textContent = "Ходов: " + game.moves;
       document.getElementById("oppName").textContent = game.oppName;
       document.getElementById("gameModeLabel").textContent =
         game.mode === "bot" ? `Бот · Уровень ${game.botLvl}` : `Онлайн · ${game.tc}`;
-      document.getElementById("gameStatus").textContent =
-        game.status === "active" ? "Партия идёт" :
-        game.status === "win" ? "Победа" :
-        game.status === "loss" ? "Поражение" :
-        game.status === "draw" ? "Ничья" : "Отменена";
+
+      const banner = document.getElementById("endBanner");
+      if (game.status === "active") {
+        banner.classList.add("hidden");
+        document.getElementById("gameStatus").textContent = sideInCheck ? "ШАХ! Защитите короля" : "Партия идёт";
+      } else {
+        banner.classList.remove("hidden");
+        if (game.endReason === "mate") {
+          banner.textContent = game.status === "win" ? "МАТ! Вы победили" : "МАТ! Вы проиграли";
+          document.getElementById("gameStatus").textContent = "Партия завершена (мат)";
+        } else if (game.endReason === "stalemate") {
+          banner.textContent = "ПАТ! Ничья";
+          document.getElementById("gameStatus").textContent = "Партия завершена (пат)";
+        } else if (game.status === "win") {
+          banner.textContent = "Победа";
+          document.getElementById("gameStatus").textContent = "Партия завершена";
+        } else if (game.status === "loss") {
+          banner.textContent = "Поражение";
+          document.getElementById("gameStatus").textContent = "Партия завершена";
+        } else if (game.status === "draw") {
+          banner.textContent = "Ничья";
+          document.getElementById("gameStatus").textContent = "Партия завершена";
+        } else {
+          banner.textContent = "Партия отменена";
+          document.getElementById("gameStatus").textContent = "Отменена";
+        }
+      }
       renderGameControls();
     }
 
@@ -1159,7 +1301,7 @@
       }
       if (piece && piece[0] === mySide) {
         selected = [r, c];
-        legalMoves = pseudoMoves(game.board, r, c);
+        legalMoves = getSafeLegalMoves(game.board, r, c);
         renderBoard();
       } else {
         selected = null;
@@ -1241,6 +1383,7 @@
         moves: 0,
         lastMove: null,
         status: "active",
+        endReason: null,
         settled: false,
         oppName: "Соперник",
         roomId,
@@ -1261,11 +1404,11 @@
 
         if (r.status === "finished" && !game.settled) {
           if (r.winner) {
-            settleMatch(r.winner === color ? "win" : "loss");
+            settleMatch(r.winner === color ? "win" : "loss", r.endReason || "mate");
           } else if (r.draw) {
-            settleMatch("draw");
+            settleMatch("draw", r.endReason || null);
           } else if (r.resignedBy) {
-            settleMatch(r.resignedBy === color ? "loss" : "win");
+            settleMatch(r.resignedBy === color ? "loss" : "win", "resign");
           } else {
             game.status = "aborted";
             game.settled = true;
@@ -1292,6 +1435,7 @@
         moves: 0,
         lastMove: null,
         status: "active",
+        endReason: null,
         settled: false,
         oppName: `Бот (ур. ${lvl})`,
         roomId: null,
@@ -1343,7 +1487,10 @@
         histEl.textContent = "Пока нет завершённых матчей";
       } else {
         histEl.innerHTML = me.history.slice(0, 5).map((h) => {
-          const label = h.outcome === "win" ? "Победа" : h.outcome === "loss" ? "Поражение" : "Ничья";
+          const label = h.reason === "mate"
+            ? (h.outcome === "win" ? "Мат (победа)" : "Мат (поражение)")
+            : h.reason === "stalemate" ? "Пат (ничья)"
+            : h.outcome === "win" ? "Победа" : h.outcome === "loss" ? "Поражение" : "Ничья";
           const sign = h.delta > 0 ? `+${h.delta}` : `${h.delta}`;
           return `<div class="list-item"><span>${label} · ${h.opp}</span><strong>${sign} MMR</strong></div>`;
         }).join("");
@@ -1529,7 +1676,8 @@
           finishedAt: Date.now()
         }).catch(() => {});
       }
-      settleMatch("loss");
+      settleMatch("loss", "resign");
+      renderBoard();
     };
 
     document.getElementById("btnDraw").onclick = () => {
@@ -1541,7 +1689,8 @@
           finishedAt: Date.now()
         }).catch(() => {});
       }
-      settleMatch("draw");
+      settleMatch("draw", "draw");
+      renderBoard();
     };
 
     document.getElementById("btnSkipPost").onclick = () => {
