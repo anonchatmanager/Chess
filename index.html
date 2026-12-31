@@ -805,7 +805,8 @@
       id: null, mode: "bot", botLvl: 1, tc: "3+0",
       board: initBoard(), castling: defaultCastling(),
       turn: "w", moves: 0, lastMove: null,
-      status: "active", endReason: null, settled: false,
+      status: "active", endReason: null, settled: false, settledRoomId: null,
+      roomReady: false,
       oppName: "Бот", oppMmr: null, roomId: null, myColor: "w",
       wTime: 180000, bTime: 180000, incMs: 0, lastClockTs: Date.now(),
       drawOffer: null
@@ -1129,6 +1130,7 @@
       clearInterval(clockInterval);
       clockInterval = setInterval(() => {
         if (game.status !== "active") return;
+        if (game.mode === "online" && !game.roomReady) return;
         const now = Date.now();
         const elapsed = Math.max(0, now - (game.lastClockTs || now));
         game.lastClockTs = now;
@@ -1200,7 +1202,9 @@
 
     function settleMatch(outcome, reason = null) {
       if (game.settled) return;
+      if (game.mode === "online" && game.roomId && game.settledRoomId === game.roomId) return;
       game.settled = true;
+      if (game.mode === "online" && game.roomId) game.settledRoomId = game.roomId;
       game.status = outcome;
       game.endReason = reason;
       game.drawOffer = null;
@@ -1265,8 +1269,25 @@
       const mover = game.board[fr][fc];
       if (!mover || game.status !== "active") return;
       const moverColor = mover[0];
+      if (game.mode === "online" && (game.turn !== game.myColor || moverColor !== game.myColor)) {
+        toast("Сейчас ход соперника");
+        return;
+      }
+
       const target = game.board[tr][tc];
       const capturedKing = target && target[1] === "K";
+
+      const prevSnapshot = {
+        board: game.board.map((row) => row.slice()),
+        castling: Object.assign({}, game.castling),
+        turn: game.turn,
+        moves: game.moves,
+        lastMove: game.lastMove ? Object.assign({}, game.lastMove) : null,
+        wTime: game.wTime,
+        bTime: game.bTime,
+        lastClockTs: game.lastClockTs,
+        drawOffer: game.drawOffer
+      };
 
       const now = Date.now();
       const elapsed = Math.max(0, now - (game.lastClockTs || now));
@@ -1292,7 +1313,7 @@
             board: game.board, castling: game.castling, turn: game.turn, moves: game.moves,
             lastMove: game.lastMove, wTime: game.wTime, bTime: game.bTime, lastClockTs: now,
             drawOffer: null, status: "finished", winner: game.myColor, endReason: "mate", updatedAt: now
-          }).catch(() => {});
+          }).catch(() => { toast("Ошибка отправки хода в онлайн"); });
         }
         settleMatch(outcome, "mate");
         renderBoard();
@@ -1311,7 +1332,13 @@
           draw: ended && game.status === "draw" ? true : null,
           endReason: ended ? game.endReason : null,
           updatedAt: now
-        }).catch(() => {});
+        }).catch(() => {
+          Object.assign(game, prevSnapshot);
+          game.status = "active";
+          game.settled = false;
+          renderBoard();
+          toast("Не удалось отправить ход (проверьте сеть/правила БД)");
+        });
       }
 
       if (ended) { renderBoard(); return; }
@@ -1437,7 +1464,7 @@
     function onSquareClick(r, c) {
       if (game.status !== "active") return;
       if (game.mode === "bot" && game.turn !== "w") return;
-      if (game.mode === "online" && game.turn !== game.myColor) { toast("Сейчас ход соперника"); return; }
+      if (game.mode === "online" && (!game.roomReady || game.turn !== game.myColor)) { toast("Сейчас ход соперника"); return; }
 
       const piece = game.board[r][c];
       const mySide = game.mode === "bot" ? "w" : game.myColor;
@@ -1502,19 +1529,20 @@
         const m = snap.val();
         if (!m || !m.roomId) return;
         cancelQueue();
-        attachOnlineRoom(m.roomId, m.color || "w");
+        attachOnlineRoom(m.roomId, m.color || "w", tc);
         snap.ref.remove().catch(() => {});
       });
     }
 
-    function attachOnlineRoom(roomId, color) {
+    function attachOnlineRoom(roomId, color, savedTc = null) {
       if (onlineUnSub) onlineUnSub();
       clearTimeout(botMoveTimer);
-      const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
+      const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
         id: roomId, mode: "online", botLvl: 1, tc, board: initBoard(), castling: defaultCastling(),
-        turn: "w", moves: 0, lastMove: null, status: "active", endReason: null, settled: false,
+        turn: "w", moves: 0, lastMove: null, status: "active", endReason: null, settled: false, settledRoomId: null,
+        roomReady: false,
         oppName: "Соперник", oppMmr: null, roomId, myColor: color, wTime: baseMs, bTime: baseMs, incMs,
         lastClockTs: Date.now(), drawOffer: null
       };
@@ -1527,13 +1555,21 @@
       const cb = (snap) => {
         const r = snap.val();
         if (!r) return;
+        const prevMoves = game.moves;
+        game.roomReady = true;
         game.board = normalizeBoard(r.board);
         game.castling = normalizeCastling(r.castling);
-        game.turn = r.turn || "w";
-        game.moves = r.moves || 0;
+        game.turn = r.turn === "b" ? "b" : "w";
+        game.moves = Number(r.moves) || 0;
         game.lastMove = r.lastMove || null;
         game.tc = r.tc || game.tc;
         game.drawOffer = r.drawOffer || null;
+
+        if (game.moves !== prevMoves) {
+          selected = null;
+          legalMoves = [];
+        }
+
         const parsed = parseTimeControl(game.tc);
         game.incMs = typeof r.incMs === "number" ? r.incMs : parsed.incMs;
         if (typeof r.wTime === "number") game.wTime = r.wTime;
@@ -1542,11 +1578,14 @@
         game.oppName = color === "w" ? (r.blackNick || "Соперник") : (r.whiteNick || "Соперник");
         game.oppMmr = color === "w" ? r.blackMmr : r.whiteMmr;
 
-        if (r.status === "finished" && !game.settled) {
+        if (r.status === "finished" && !game.settled && game.settledRoomId !== roomId) {
           if (r.winner) settleMatch(r.winner === color ? "win" : "loss", r.endReason || "mate");
           else if (r.draw) settleMatch("draw", r.endReason || "draw");
           else if (r.resignedBy) settleMatch(r.resignedBy === color ? "loss" : "win", "resign");
-          else { game.status = "aborted"; game.settled = true; clearActiveSaves(); }
+          else { game.status = "aborted"; game.settled = true; game.settledRoomId = roomId; clearActiveSaves(); }
+        } else if (r.status === "active") {
+          game.status = "active";
+          game.settled = false;
         }
         persistLocalSave();
         refreshCoachHint();
@@ -1571,10 +1610,12 @@
         incMs: typeof savedGame.incMs === "number" ? savedGame.incMs : incMs,
         lastClockTs: Date.now(),
         drawOffer: null,
+        roomReady: true,
         settled: savedGame.status !== "active"
       }) : {
         id: "bot_" + Date.now(), mode: "bot", botLvl: lvl, tc, board: initBoard(), castling: defaultCastling(),
-        turn: "w", moves: 0, lastMove: null, status: "active", endReason: null, settled: false,
+        turn: "w", moves: 0, lastMove: null, status: "active", endReason: null, settled: false, settledRoomId: null,
+        roomReady: true,
         oppName: `Бот (ур. ${lvl})`, oppMmr: null, roomId: null, myColor: "w", wTime: baseMs, bTime: baseMs, incMs,
         lastClockTs: Date.now(), drawOffer: null
       };
@@ -1751,20 +1792,40 @@
     document.getElementById("btnLogout").onclick = () => {
       localStorage.removeItem(STORAGE_KEYS.authed);
       localStorage.removeItem(STORAGE_KEYS.accKey);
+      adminUnlocked = false;
+      adminAutoPlay = false;
+      clearTimeout(adminAutoPlayTimer);
+      localStorage.removeItem(STORAGE_KEYS.admin);
       showAuthGateIfNeeded(); renderLobby();
     };
 
     document.getElementById("btnRanked").onclick = startRankedQueue;
     document.getElementById("btnCancelQueue").onclick = cancelQueue;
     document.getElementById("btnBot").onclick = () => startBotGame(null);
-    document.getElementById("btnResume").onclick = () => {
+    document.getElementById("btnResume").onclick = async () => {
       const rawBot = localStorage.getItem(STORAGE_KEYS.save);
       if (rawBot) {
         try { const s = JSON.parse(rawBot); if (s && s.status === "active") { startBotGame(s); return; } } catch (_) {}
       }
       const rawOnline = localStorage.getItem(STORAGE_KEYS.onlineSave);
       if (rawOnline) {
-        try { const o = JSON.parse(rawOnline); if (o && o.roomId) { attachOnlineRoom(o.roomId, o.myColor || "w"); return; } } catch (_) {}
+        try {
+          const o = JSON.parse(rawOnline);
+          if (o && o.roomId) {
+            if (dbOnline) {
+              const snap = await db.ref(`${DB_PATHS.rooms}/${o.roomId}`).once("value");
+              const r = snap.val();
+              if (!r || r.status !== "active") {
+                clearActiveSaves();
+                toast("Партия уже завершена");
+                return;
+              }
+              attachOnlineRoom(o.roomId, o.myColor || "w", r.tc || o.tc || "3+0");
+              return;
+            }
+            attachOnlineRoom(o.roomId, o.myColor || "w", o.tc || "3+0");
+          }
+        } catch (_) {}
       }
     };
 
