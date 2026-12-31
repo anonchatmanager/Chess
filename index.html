@@ -139,6 +139,8 @@
     .sq.dark { background: var(--dark-sq); color: #111; }
     .sq.sel { box-shadow: inset 0 0 0 4px var(--accent); background: var(--sel-sq) !important; }
     .sq.last { background: var(--last-sq) !important; }
+    .sq.hint-from { box-shadow: inset 0 0 0 4px #22c55e; }
+    .sq.hint-to { box-shadow: inset 0 0 0 4px #f59e0b; background: rgba(245, 158, 11, 0.35) !important; }
     .sq.legal::after {
       content: "";
       width: 28%;
@@ -223,6 +225,23 @@
   <div id="toast" class="toast hidden"></div>
 
   <main>
+    <!-- AUTH GATE -->
+    <section id="authGate" class="card hidden">
+      <div class="h2">Вход в Chess v2</div>
+      <div class="muted">Создайте аккаунт или войдите с другого устройства по имени и паролю</div>
+
+      <label class="muted" style="display:block;margin-top:10px">Имя (ник)</label>
+      <input id="authNick" maxlength="20" placeholder="Например, Zay1ik" />
+
+      <label class="muted" style="display:block;margin-top:10px">Пароль</label>
+      <input id="authPass" type="password" placeholder="Минимум 4 символа" />
+
+      <div class="grid2" style="margin-top:12px">
+        <button class="btn" id="btnAuthLogin">Войти / Создать</button>
+        <button class="btn secondary" id="btnAuthGuest">Как гость</button>
+      </div>
+    </section>
+
     <!-- TAB: PLAY / LOBBY -->
     <section id="tab-play">
       <div class="card">
@@ -308,6 +327,16 @@
           Пропустить / В меню
         </button>
       </div>
+
+      <div id="adminCoachBox" class="card hidden">
+        <div class="h2">Подсказчик админа</div>
+        <div class="muted" id="coachHintText">Нажмите «Лучший ход» во время партии</div>
+        <div class="grid2" style="margin-top:8px">
+          <button class="btn green" id="btnCoachHint">Лучший ход</button>
+          <button class="btn secondary" id="btnCoachPlay">Сыграть за меня</button>
+        </div>
+        <button class="btn secondary" id="btnCoachAuto" style="margin-top:8px">Авто-подсказка: ВЫКЛ</button>
+      </div>
     </section>
 
     <!-- TAB: RANK -->
@@ -326,6 +355,7 @@
     <section id="tab-profile" class="hidden">
       <div class="card">
         <div class="h2">Профиль</div>
+        <div class="muted" id="accountStatus" style="margin-bottom:6px">Статус: Гость</div>
         <label class="muted">Никнейм</label>
         <input id="inpNick" maxlength="20" placeholder="Введите ник" />
         <label class="muted" style="display:block;margin-top:10px">Тема доски</label>
@@ -334,6 +364,7 @@
           <option value="stone">Камень (серая)</option>
         </select>
         <button class="btn" id="btnSaveProfile" style="margin-top:12px">Сохранить</button>
+        <button class="btn secondary" id="btnLogout" style="margin-top:8px">Сменить аккаунт / Выйти</button>
       </div>
 
       <div class="card">
@@ -379,7 +410,8 @@
       queue: "chess_v2_queue",
       matches: "chess_v2_matches",
       rooms: "chess_v2_rooms",
-      profiles: "chess_v2_profiles"
+      profiles: "chess_v2_profiles",
+      accounts: "chess_v2_accounts"
     };
 
     const STORAGE_KEYS = {
@@ -387,7 +419,9 @@
       cid: "chess_v2_cid",
       me: "chess_v2_me",
       theme: "chess_v2_theme",
-      admin: "chess_v2_admin"
+      admin: "chess_v2_admin",
+      authed: "chess_v2_authed",
+      accKey: "chess_v2_acc_key"
     };
 
     const RANKS = [
@@ -411,6 +445,16 @@
       el.classList.remove("hidden");
       clearTimeout(toast._t);
       toast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+    }
+
+    function normNick(nick) {
+      return String(nick || "").trim().toLowerCase().replace(/[^a-z0-9а-яё_-]/gi, "");
+    }
+
+    async function hashPass(nickKey, pass) {
+      const data = new TextEncoder().encode(`${nickKey}:${pass}`);
+      const buf = await crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
     }
 
     // Isolated client ID & profile
@@ -439,6 +483,7 @@
 
     let dbOnline = false;
     let connectedOnce = false;
+    let presenceRef = null;
     const connPill = document.getElementById("connPill");
     const onlinePill = document.getElementById("onlinePill");
 
@@ -449,9 +494,28 @@
       }
     }, 6000);
 
-    const presenceRef = db.ref(`${DB_PATHS.presence}/${cid}`);
-    presenceRef.set({ cid, nick: me.nick, mmr: me.mmr, ts: Date.now() }).catch(() => {});
-    presenceRef.onDisconnect().remove();
+    function getProfileKey() {
+      return localStorage.getItem(STORAGE_KEYS.accKey) || cid;
+    }
+
+    function bindPresence() {
+      const key = getProfileKey();
+      if (presenceRef) {
+        presenceRef.onDisconnect().cancel().catch(() => {});
+      }
+      presenceRef = db.ref(`${DB_PATHS.presence}/${key}`);
+      presenceRef.set({ key, nick: me.nick, mmr: me.mmr, ts: Date.now() }).catch(() => {});
+      presenceRef.onDisconnect().remove();
+    }
+
+    function cleanupOldGuestPresence() {
+      const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
+      if (!accKey || !dbOnline) return;
+      if (cid !== accKey) {
+        db.ref(`${DB_PATHS.profiles}/${cid}`).remove().catch(() => {});
+        db.ref(`${DB_PATHS.presence}/${cid}`).remove().catch(() => {});
+      }
+    }
 
     db.ref(".info/connected").on("value", (snap) => {
       if (snap.val()) {
@@ -460,7 +524,10 @@
         clearTimeout(watchdog);
         connPill.textContent = "Онлайн v2";
         connPill.className = "pill ok";
+        bindPresence();
+        cleanupOldGuestPresence();
         syncProfile();
+        syncAccountProgress();
       } else if (connectedOnce) {
         dbOnline = false;
         connPill.textContent = "Переподкл...";
@@ -489,13 +556,38 @@
 
     function syncProfile() {
       if (!dbOnline) return;
-      db.ref(`${DB_PATHS.profiles}/${cid}`).set({
+      const key = getProfileKey();
+      const accKey = localStorage.getItem(STORAGE_KEYS.accKey) || null;
+      const payload = {
+        key,
         cid,
+        accKey,
+        isGuest: !accKey,
         nick: me.nick,
         mmr: me.mmr,
         wins: me.wins,
         losses: me.losses,
         ts: Date.now()
+      };
+      db.ref(`${DB_PATHS.profiles}/${key}`).set(payload).catch(() => {});
+      db.ref(`${DB_PATHS.presence}/${key}`).set({
+        key,
+        nick: me.nick,
+        mmr: me.mmr,
+        ts: Date.now()
+      }).catch(() => {});
+    }
+
+    async function syncAccountProgress() {
+      const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
+      if (!accKey || !dbOnline) return;
+      await db.ref(`${DB_PATHS.accounts}/${accKey}`).update({
+        nick: me.nick,
+        mmr: me.mmr,
+        wins: me.wins,
+        losses: me.losses,
+        history: (me.history || []).slice(0, 25),
+        updatedAt: Date.now()
       }).catch(() => {});
     }
 
@@ -503,6 +595,7 @@
       localStorage.setItem(STORAGE_KEYS.me, JSON.stringify(me));
       renderLobby();
       syncProfile();
+      syncAccountProgress();
     }
 
     function getRank(mmr) {
@@ -517,7 +610,7 @@
       return { cur, next };
     }
 
-    // Chess engine (lightweight legal-ish + capture/check detection for playable v2)
+    // Chess engine
     function initBoard() {
       return [
         ["bR","bN","bB","bQ","bK","bB","bN","bR"],
@@ -533,14 +626,14 @@
 
     let game = {
       id: null,
-      mode: "bot", // "bot" | "online"
+      mode: "bot",
       botLvl: 1,
       tc: "3+0",
       board: initBoard(),
       turn: "w",
       moves: 0,
       lastMove: null,
-      status: "active", // "active" | "win" | "loss" | "draw" | "aborted"
+      status: "active",
       settled: false,
       oppName: "Бот",
       roomId: null,
@@ -550,6 +643,8 @@
     let selected = null;
     let legalMoves = [];
     let onlineUnSub = null;
+    let coachAuto = false;
+    let coachHint = null;
 
     function inBounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
 
@@ -633,10 +728,176 @@
       return all[0];
     }
 
+    // Admin coach engine
+    const PIECE_VAL = { P: 100, N: 320, B: 330, R: 500, Q: 900, K: 20000 };
+    const PST_CENTER = [
+      [0,0,0,0,0,0,0,0],
+      [5,10,10,-10,-10,10,10,5],
+      [5,-5,-10,0,0,-10,-5,5],
+      [0,0,0,20,20,0,0,0],
+      [5,5,10,25,25,10,5,5],
+      [10,10,20,30,30,20,10,10],
+      [50,50,50,50,50,50,50,50],
+      [0,0,0,0,0,0,0,0]
+    ];
+
+    function findKing(board, color) {
+      for (let r = 0; r < 8; r++)
+        for (let c = 0; c < 8; c++)
+          if (board[r][c] === color + "K") return [r, c];
+      return null;
+    }
+
+    function isSquareAttacked(board, tr, tc, byColor) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p || p[0] !== byColor) continue;
+          if (p[1] === "P") {
+            const dir = byColor === "w" ? -1 : 1;
+            if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true;
+          } else {
+            const moves = pseudoMoves(board, r, c);
+            if (moves.some(([mr, mc]) => mr === tr && mc === tc)) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function evalBoard(board, perspective) {
+      let score = 0;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p) continue;
+          const side = p[0];
+          const type = p[1];
+          let v = PIECE_VAL[type] || 0;
+          const pr = side === "w" ? 7 - r : r;
+          if (type !== "K") v += (PST_CENTER[pr]?.[c] || 0);
+          score += side === perspective ? v : -v;
+        }
+      }
+      return score;
+    }
+
+    function countAttackedHighValue(board, color) {
+      const enemy = color === "w" ? "b" : "w";
+      const targets = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p || p[0] !== enemy) continue;
+          if ((PIECE_VAL[p[1]] || 0) >= 300 && isSquareAttacked(board, r, c, color)) {
+            targets.push(p[1]);
+          }
+        }
+      }
+      return targets;
+    }
+
+    function minimax(board, depth, alpha, beta, maximizing, side) {
+      const opp = side === "w" ? "b" : "w";
+      const kSide = findKing(board, side);
+      const kOpp = findKing(board, opp);
+      if (!kOpp) return 99999 + depth * 100;
+      if (!kSide) return -99999 - depth * 100;
+      if (depth === 0) return evalBoard(board, side);
+
+      const turnColor = maximizing ? side : opp;
+      const moves = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p || p[0] !== turnColor) continue;
+          for (const [tr, tc] of pseudoMoves(board, r, c)) {
+            const cap = board[tr][tc] ? (PIECE_VAL[board[tr][tc][1]] || 0) : 0;
+            moves.push({ fr: r, fc: c, tr, tc, cap });
+          }
+        }
+      }
+      moves.sort((a, b) => b.cap - a.cap);
+      if (!moves.length) return evalBoard(board, side);
+
+      if (maximizing) {
+        let best = -Infinity;
+        for (const m of moves.slice(0, 28)) {
+          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc);
+          const val = minimax(next, depth - 1, alpha, beta, false, side);
+          if (val > best) best = val;
+          if (best > alpha) alpha = best;
+          if (beta <= alpha) break;
+        }
+        return best;
+      } else {
+        let best = Infinity;
+        for (const m of moves.slice(0, 28)) {
+          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc);
+          const val = minimax(next, depth - 1, alpha, beta, true, side);
+          if (val < best) best = val;
+          if (best < beta) beta = best;
+          if (beta <= alpha) break;
+        }
+        return best;
+      }
+    }
+
+    function computeAdminBestMove() {
+      const side = game.mode === "bot" ? "w" : game.myColor;
+      const opp = side === "w" ? "b" : "w";
+      let best = null;
+
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = game.board[r][c];
+          if (!p || p[0] !== side) continue;
+          for (const [tr, tc] of pseudoMoves(game.board, r, c)) {
+            const target = game.board[tr][tc];
+            const next = applyMoveOnBoard(game.board, r, c, tr, tc);
+            let score = minimax(next, 2, -Infinity, Infinity, false, side);
+
+            const movedVal = PIECE_VAL[p[1]] || 0;
+            const attackedAfter = isSquareAttacked(next, tr, tc, opp);
+            const defended = isSquareAttacked(next, tr, tc, side);
+            if (attackedAfter && !defended) score -= movedVal * 0.85;
+            else if (attackedAfter && defended && (PIECE_VAL[target?.[1]] || 0) < movedVal) {
+              score -= (movedVal - (PIECE_VAL[target?.[1]] || 0)) * 0.5;
+            }
+
+            const targets = countAttackedHighValue(next, side);
+            const oppKing = findKing(next, opp);
+            const givesCheck = oppKing && isSquareAttacked(next, oppKing[0], oppKing[1], side);
+            if (givesCheck) score += 120;
+            if (targets.length >= 2) score += 180;
+
+            let reason = "Сильный позиционный ход";
+            if (target && target[1] === "K") reason = "Мат / взятие короля";
+            else if (givesCheck && targets.length >= 2) reason = "Шах + двойной удар";
+            else if (targets.length >= 2) reason = "Вилка / атака нескольких фигур";
+            else if (givesCheck) reason = "Темповый шах";
+            else if (target) reason = `Взятие (${target[1]}) с перевесом`;
+
+            if (!best || score > best.score) best = { fr: r, fc: c, tr, tc, score, reason };
+          }
+        }
+      }
+      return best;
+    }
+
+    function refreshCoachHint() {
+      if (!adminUnlocked || !coachAuto || game.status !== "active") return;
+      coachHint = computeAdminBestMove();
+      document.getElementById("coachHintText").textContent = coachHint
+        ? `${coachHint.reason} (${coachHint.fr},${coachHint.fc} → ${coachHint.tr},${coachHint.tc})`
+        : "Нет ходов";
+    }
+
     function settleMatch(outcome) {
       if (game.settled) return;
       game.settled = true;
       game.status = outcome;
+      coachHint = null;
 
       let delta = 0;
       if (game.mode === "bot") {
@@ -691,6 +952,7 @@
       game.turn = game.turn === "w" ? "b" : "w";
       selected = null;
       legalMoves = [];
+      coachHint = null;
 
       if (game.mode === "online" && dbOnline && game.roomId) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
@@ -726,6 +988,7 @@
             game.moves += 1;
             game.turn = "w";
             localStorage.setItem(STORAGE_KEYS.save, JSON.stringify(game));
+            refreshCoachHint();
             renderBoard();
             if (kingTaken) settleMatch("loss");
           }, 260);
@@ -753,6 +1016,10 @@
             (game.lastMove.fr === r && game.lastMove.fc === c) ||
             (game.lastMove.tr === r && game.lastMove.tc === c)
           )) sq.classList.add("last");
+          if (adminUnlocked && coachHint) {
+            if (coachHint.fr === r && coachHint.fc === c) sq.classList.add("hint-from");
+            if (coachHint.tr === r && coachHint.tc === c) sq.classList.add("hint-to");
+          }
           if (legalMoves.some(([lr, lc]) => lr === r && lc === c)) sq.classList.add("legal");
 
           const piece = game.board[r][c];
@@ -780,6 +1047,7 @@
       const isFinished = game.status !== "active";
       document.getElementById("activeControls").classList.toggle("hidden", isFinished);
       document.getElementById("btnSkipPost").classList.toggle("hidden", !isFinished);
+      document.getElementById("adminCoachBox").classList.toggle("hidden", !adminUnlocked);
     }
 
     function onSquareClick(r, c) {
@@ -808,7 +1076,7 @@
       }
     }
 
-    // Matchmaking (chess_v2_queue / chess_v2_matches)
+    // Matchmaking
     let queueRef = null;
     let matchSub = null;
 
@@ -912,6 +1180,7 @@
             game.settled = true;
           }
         }
+        refreshCoachHint();
         renderBoard();
       };
       ref.on("value", cb);
@@ -939,11 +1208,32 @@
       };
       selected = null;
       legalMoves = [];
+      coachHint = null;
       switchTab("game");
+      refreshCoachHint();
       renderBoard();
     }
 
-    // Lobby, Leaderboards, Admin
+    // Auth gate
+    function showAuthGateIfNeeded() {
+      const authed = localStorage.getItem(STORAGE_KEYS.authed);
+      const gate = document.getElementById("authGate");
+      const play = document.getElementById("tab-play");
+      const nav = document.querySelector("nav.bottom");
+      if (!authed) {
+        for (const sec of document.querySelectorAll("main > section")) sec.classList.add("hidden");
+        gate.classList.remove("hidden");
+        nav.classList.add("hidden");
+      } else {
+        gate.classList.add("hidden");
+        nav.classList.remove("hidden");
+        if ([...document.querySelectorAll("main > section")].every((s) => s.classList.contains("hidden"))) {
+          play.classList.remove("hidden");
+        }
+      }
+    }
+
+    // UI renderers
     function renderLobby() {
       document.getElementById("meNick").textContent = me.nick;
       document.getElementById("meMmr").textContent = me.mmr;
@@ -970,9 +1260,15 @@
         }).join("");
       }
 
+      const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
+      document.getElementById("accountStatus").textContent = accKey
+        ? `Статус: Аккаунт (${accKey})`
+        : "Статус: Гость";
+
       document.getElementById("inpNick").value = me.nick;
       document.getElementById("selTheme").value = theme;
       document.getElementById("navAdmin").classList.toggle("hidden", !adminUnlocked);
+      document.getElementById("adminCoachBox").classList.toggle("hidden", !adminUnlocked);
       updateResumeCard();
     }
 
@@ -992,9 +1288,18 @@
     }
 
     function renderLeaderboards() {
-      const list = Object.values(profilesCache || {})
-        .filter((x) => x && x.nick)
-        .sort((a, b) => (b.mmr || 0) - (a.mmr || 0));
+      const rawList = Object.values(profilesCache || {}).filter((x) => x && x.nick);
+      const byIdentity = new Map();
+
+      for (const p of rawList) {
+        const idKey = p.accKey ? "acc:" + p.accKey : "nick:" + normNick(p.nick);
+        const prev = byIdentity.get(idKey);
+        if (!prev || (p.ts || 0) >= (prev.ts || 0)) {
+          byIdentity.set(idKey, p);
+        }
+      }
+
+      const list = Array.from(byIdentity.values()).sort((a, b) => (b.mmr || 0) - (a.mmr || 0));
 
       const mini = document.getElementById("lbMini");
       const full = document.getElementById("lbFull");
@@ -1004,7 +1309,7 @@
         return;
       }
       mini.innerHTML = list.slice(0, 3).map((p, i) =>
-        `<div class="list-item"><span>#${i + 1} ${p.nick}</span><strong>${p.mmr} MMR</strong></div>`
+        `<div class="list-item"><span>#${i + 1} ${p.nick}${p.isGuest ? " (гость)" : ""}</span><strong>${p.mmr} MMR</strong></div>`
       ).join("");
       full.innerHTML = list.slice(0, 20).map((p, i) =>
         `<div class="list-item"><span>#${i + 1} ${p.nick} (${getRank(p.mmr || 100).cur.name})</span><strong>${p.mmr} MMR</strong></div>`
@@ -1051,6 +1356,74 @@
       });
     }
 
+    document.getElementById("btnAuthGuest").onclick = () => {
+      localStorage.setItem(STORAGE_KEYS.authed, "guest");
+      localStorage.removeItem(STORAGE_KEYS.accKey);
+      showAuthGateIfNeeded();
+      switchTab("play");
+      bindPresence();
+      renderLobby();
+      syncProfile();
+    };
+
+    document.getElementById("btnAuthLogin").onclick = async () => {
+      const rawNick = document.getElementById("authNick").value.trim();
+      const pass = document.getElementById("authPass").value;
+      const key = normNick(rawNick);
+
+      if (key.length < 2) { toast("Введите нормальное имя"); return; }
+      if (pass.length < 4) { toast("Пароль от 4 символов"); return; }
+      if (!dbOnline) { toast("Нет связи с Firebase — войдите как гость"); return; }
+
+      const passHash = await hashPass(key, pass);
+      const ref = db.ref(`${DB_PATHS.accounts}/${key}`);
+      const snap = await ref.once("value");
+      const existing = snap.val();
+
+      if (existing) {
+        if (existing.passHash !== passHash) {
+          toast("Неверный пароль для этого имени");
+          return;
+        }
+        me = Object.assign({}, defaultMe, {
+          nick: existing.nick || rawNick,
+          mmr: existing.mmr ?? 100,
+          wins: existing.wins ?? 0,
+          losses: existing.losses ?? 0,
+          history: existing.history || []
+        });
+        toast("Вход выполнен");
+      } else {
+        me = Object.assign({}, defaultMe, { nick: rawNick });
+        await ref.set({
+          nick: rawNick,
+          passHash,
+          mmr: me.mmr,
+          wins: me.wins,
+          losses: me.losses,
+          history: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
+        toast("Аккаунт создан");
+      }
+
+      localStorage.setItem(STORAGE_KEYS.authed, "1");
+      localStorage.setItem(STORAGE_KEYS.accKey, key);
+      bindPresence();
+      cleanupOldGuestPresence();
+      saveMe();
+      showAuthGateIfNeeded();
+      switchTab("play");
+    };
+
+    document.getElementById("btnLogout").onclick = () => {
+      localStorage.removeItem(STORAGE_KEYS.authed);
+      localStorage.removeItem(STORAGE_KEYS.accKey);
+      showAuthGateIfNeeded();
+      renderLobby();
+    };
+
     document.getElementById("btnRanked").onclick = startRankedQueue;
     document.getElementById("btnCancelQueue").onclick = cancelQueue;
     document.getElementById("btnBot").onclick = () => startBotGame(null);
@@ -1084,8 +1457,32 @@
     };
 
     document.getElementById("btnSkipPost").onclick = () => {
-      if (game.status === "active") return; // strictly post-match only
+      if (game.status === "active") return;
       switchTab("play");
+    };
+
+    document.getElementById("btnCoachHint").onclick = () => {
+      if (!adminUnlocked) return;
+      coachHint = computeAdminBestMove();
+      document.getElementById("coachHintText").textContent = coachHint
+        ? `${coachHint.reason} (${coachHint.fr},${coachHint.fc} → ${coachHint.tr},${coachHint.tc})`
+        : "Нет ходов";
+      renderBoard();
+    };
+
+    document.getElementById("btnCoachPlay").onclick = () => {
+      if (!adminUnlocked || game.status !== "active") return;
+      const m = coachHint || computeAdminBestMove();
+      if (!m) return;
+      coachHint = null;
+      executeMove(m.fr, m.fc, m.tr, m.tc);
+    };
+
+    document.getElementById("btnCoachAuto").onclick = (e) => {
+      if (!adminUnlocked) return;
+      coachAuto = !coachAuto;
+      e.target.textContent = `Авто-подсказка: ${coachAuto ? "ВКЛ" : "ВЫКЛ"}`;
+      if (coachAuto) document.getElementById("btnCoachHint").click();
     };
 
     document.getElementById("btnSaveProfile").onclick = () => {
@@ -1115,6 +1512,8 @@
     document.getElementById("btnLockAdmin").onclick = () => {
       adminUnlocked = false;
       localStorage.removeItem(STORAGE_KEYS.admin);
+      coachAuto = false;
+      coachHint = null;
       renderLobby();
       switchTab("profile");
     };
@@ -1139,6 +1538,7 @@
     renderLobby();
     renderLeaderboards();
     renderLadder();
+    showAuthGateIfNeeded();
   </script>
 </body>
 </html>
