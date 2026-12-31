@@ -116,27 +116,46 @@
     }
     .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+    .board-stage {
+      width: 100%;
+      perspective: 900px;
+    }
     .board-wrap {
       width: 100%;
       aspect-ratio: 1 / 1;
       display: grid;
-      grid-template-columns: repeat(8, 1fr);
-      border-radius: 12px;
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+      grid-template-rows: repeat(8, minmax(0, 1fr));
+      border-radius: 14px;
       overflow: hidden;
-      border: 2px solid var(--border);
+      border: 2px solid rgba(255,255,255,0.16);
+      box-shadow:
+        0 18px 34px rgba(0, 0, 0, 0.55),
+        inset 0 2px 0 rgba(255, 255, 255, 0.25);
+      transform: rotateX(10deg);
+      transform-origin: center bottom;
       user-select: none;
     }
     .sq {
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: clamp(24px, 7.5vw, 44px);
-      line-height: 1;
       cursor: pointer;
       position: relative;
+      padding: 7%;
     }
-    .sq.light { background: var(--light-sq); color: #111; }
-    .sq.dark { background: var(--dark-sq); color: #111; }
+    .sq.light {
+      background: linear-gradient(145deg, color-mix(in srgb, var(--light-sq) 108%, #fff), var(--light-sq));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), inset 0 -2px 0 rgba(0,0,0,0.12);
+    }
+    .sq.dark {
+      background: linear-gradient(145deg, var(--dark-sq), color-mix(in srgb, var(--dark-sq) 78%, #000));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -2px 0 rgba(0,0,0,0.28);
+    }
     .sq.sel { box-shadow: inset 0 0 0 4px var(--accent); background: var(--sel-sq) !important; }
     .sq.last { background: var(--last-sq) !important; }
     .sq.hint-from { box-shadow: inset 0 0 0 4px #22c55e; }
@@ -147,6 +166,36 @@
       height: 28%;
       border-radius: 50%;
       background: rgba(15, 23, 42, 0.45);
+      box-shadow: 0 0 0 2px rgba(255,255,255,0.25);
+    }
+
+    .piece-3d {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform: translateY(-3px) scale(1.04);
+      transition: transform 0.14s ease, filter 0.14s ease;
+      pointer-events: none;
+    }
+    .sq.sel .piece-3d {
+      transform: translateY(-7px) scale(1.14);
+    }
+    .piece-3d.w {
+      filter:
+        drop-shadow(0 5px 4px rgba(0, 0, 0, 0.42))
+        drop-shadow(0 1px 0 rgba(255, 255, 255, 0.85));
+    }
+    .piece-3d.b {
+      filter:
+        drop-shadow(0 6px 5px rgba(0, 0, 0, 0.62))
+        drop-shadow(0 1px 0 rgba(255, 255, 255, 0.22));
+    }
+    .piece-3d svg {
+      width: 92%;
+      height: 92%;
+      overflow: visible;
     }
 
     .list-item {
@@ -311,8 +360,10 @@
           </div>
           <div class="pill" id="turnBadge">Ход белых</div>
         </div>
-        <div id="board" class="board-wrap"></div>
-        <div class="row" style="margin-top:10px">
+        <div class="board-stage">
+          <div id="board" class="board-wrap"></div>
+        </div>
+        <div class="row" style="margin-top:12px">
           <div class="muted" id="gameStatus">Партия идёт</div>
           <div class="muted" id="moveCount">Ходов: 0</div>
         </div>
@@ -434,10 +485,55 @@
       { name: "Легенда", min: 75000 }
     ];
 
-    const GLYPHS = {
-      wK: "♔", wQ: "♕", wR: "♖", wB: "♗", wN: "♘", wP: "♙",
-      bK: "♚", bQ: "♛", bR: "♜", bB: "♝", bN: "♞", bP: "♟"
-    };
+    function pieceSvg(code) {
+      const color = code[0];
+      const type = code[1];
+      const isWhite = color === "w";
+      const fill = isWhite ? "#f8fafc" : "#1e2430";
+      const shade = isWhite ? "#cbd5e1" : "#0b0e14";
+      const stroke = isWhite ? "#1f2937" : "#94a3b8";
+      const highlight = isWhite ? "#ffffff" : "#475569";
+
+      const shapes = {
+        P: `
+          <ellipse cx="32" cy="54" rx="16" ry="5" fill="${shade}" />
+          <path d="M18 52c2-7 8-10 14-10s12 3 14 10z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          <circle cx="32" cy="28" r="10.5" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          <ellipse cx="28.5" cy="24" rx="3.2" ry="2" fill="${highlight}" opacity="0.85" />
+        `,
+        R: `
+          <ellipse cx="32" cy="55" rx="18" ry="5" fill="${shade}" />
+          <path d="M16 53h32l-3-7H19l-3 7zm5-7h22l-2-23H23l-2 23z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" />
+          <path d="M17 15h30v9H17z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          <path d="M22 15v5M32 15v5M42 15v5" stroke="${stroke}" stroke-width="2.4" />
+        `,
+        N: `
+          <ellipse cx="32" cy="55" rx="17" ry="5" fill="${shade}" />
+          <path d="M18 53h28l-2-7H20l-2 7zm4-7c1-13 6-18 11-23l-4-6 8-4 8 6c5 5 6 14 2 25H22z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" />
+          <circle cx="37" cy="21" r="2.2" fill="${stroke}" />
+        `,
+        B: `
+          <ellipse cx="32" cy="55" rx="17" ry="5" fill="${shade}" />
+          <path d="M18 53h28l-3-6H21l-3 6zm4-6c0-10 4-18 10-25 6 7 10 15 10 25H22z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" />
+          <circle cx="32" cy="14" r="4.5" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          <path d="M28 33l8-5" stroke="${stroke}" stroke-width="2.2" />
+        `,
+        Q: `
+          <ellipse cx="32" cy="55" rx="18" ry="5" fill="${shade}" />
+          <path d="M17 53h30l-2-6H19l-2 6zm3-6-5-24 10 10 7-16 7 16 10-10-5 24H20z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" />
+          <circle cx="15" cy="21" r="2.8" fill="${highlight}" stroke="${stroke}" stroke-width="1.6" />
+          <circle cx="32" cy="11" r="3.2" fill="${highlight}" stroke="${stroke}" stroke-width="1.6" />
+          <circle cx="49" cy="21" r="2.8" fill="${highlight}" stroke="${stroke}" stroke-width="1.6" />
+        `,
+        K: `
+          <ellipse cx="32" cy="55" rx="18" ry="5" fill="${shade}" />
+          <path d="M17 53h30l-2-6H19l-2 6zm3-6c-2-11 2-19 12-22 10 3 14 11 12 22H20z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" />
+          <path d="M32 9v16M25 15h14" stroke="${stroke}" stroke-width="3.6" stroke-linecap="round" />
+        `
+      };
+
+      return `<div class="piece-3d ${color}"><svg viewBox="0 0 64 64" aria-hidden="true">${shapes[type] || ""}</svg></div>`;
+    }
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -457,7 +553,6 @@
       return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
     }
 
-    // Isolated client ID & profile
     const cid = localStorage.getItem(STORAGE_KEYS.cid)
       || ("v2_" + Math.random().toString(36).slice(2, 11));
     localStorage.setItem(STORAGE_KEYS.cid, cid);
@@ -469,7 +564,6 @@
 
     document.documentElement.dataset.theme = theme;
 
-    // Firebase init with 6s watchdog & offline fallback
     firebase.initializeApp({
       apiKey: "AIzaSyBtFDiY-J2r-Bltrcyx5jEVUgUEnaMEb_c",
       authDomain: "chess-4df89.firebaseapp.com",
@@ -610,7 +704,6 @@
       return { cur, next };
     }
 
-    // Chess engine
     function initBoard() {
       return [
         ["bR","bN","bB","bQ","bK","bB","bN","bR"],
@@ -728,7 +821,6 @@
       return all[0];
     }
 
-    // Admin coach engine
     const PIECE_VAL = { P: 100, N: 320, B: 330, R: 500, Q: 900, K: 20000 };
     const PST_CENTER = [
       [0,0,0,0,0,0,0,0],
@@ -1023,7 +1115,7 @@
           if (legalMoves.some(([lr, lc]) => lr === r && lc === c)) sq.classList.add("legal");
 
           const piece = game.board[r][c];
-          if (piece) sq.textContent = GLYPHS[piece] || "";
+          if (piece) sq.innerHTML = pieceSvg(piece);
 
           sq.onclick = () => onSquareClick(r, c);
           wrap.appendChild(sq);
@@ -1076,7 +1168,6 @@
       }
     }
 
-    // Matchmaking
     let queueRef = null;
     let matchSub = null;
 
@@ -1214,7 +1305,6 @@
       renderBoard();
     }
 
-    // Auth gate
     function showAuthGateIfNeeded() {
       const authed = localStorage.getItem(STORAGE_KEYS.authed);
       const gate = document.getElementById("authGate");
@@ -1233,7 +1323,6 @@
       }
     }
 
-    // UI renderers
     function renderLobby() {
       document.getElementById("meNick").textContent = me.nick;
       document.getElementById("meMmr").textContent = me.mmr;
@@ -1343,7 +1432,6 @@
       }
     }
 
-    // Events
     for (const btn of document.querySelectorAll("nav.bottom button")) {
       btn.onclick = () => switchTab(btn.dataset.tab);
     }
@@ -1534,7 +1622,6 @@
         .catch(() => toast("Ошибка очистки"));
     };
 
-    // Init
     renderLobby();
     renderLeaderboards();
     renderLadder();
