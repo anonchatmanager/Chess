@@ -1061,13 +1061,8 @@
       const mover = game.board[fr][fc];
       if (!mover || game.status !== "active") return;
       const moverColor = mover[0];
-      if (game.mode === "online" && (game.turn !== game.myColor || moverColor !== game.myColor)) { toast("Сейчас ход соперника"); return; }
+      if (game.mode === "online" && moverColor !== game.myColor) { toast("Можно ходить только своими фигурами"); return; }
       const capturedKing = game.board[tr][tc] && game.board[tr][tc][1] === "K";
-      const prevSnapshot = {
-        board: game.board.map((row) => row.slice()), castling: Object.assign({}, game.castling),
-        turn: game.turn, moves: game.moves, lastMove: game.lastMove ? Object.assign({}, game.lastMove) : null,
-        wTime: game.wTime, bTime: game.bTime, lastClockTs: game.lastClockTs, drawOffer: game.drawOffer
-      };
       const now = Date.now(), elapsed = Math.max(0, now - (game.lastClockTs || now));
       if (moverColor === "w") game.wTime = Math.max(0, game.wTime - elapsed + game.incMs);
       else game.bTime = Math.max(0, game.bTime - elapsed + game.incMs);
@@ -1098,7 +1093,7 @@
           endReason: ended ? game.endReason : null, updatedAt: now
         }).catch((err) => {
           lastNetError = err?.code || err?.message || "err";
-          Object.assign(game, prevSnapshot); game.status = "active"; game.settled = false; renderBoard();
+          updateDebugBar();
           toast("Ход не ушёл: " + lastNetError);
         });
       }
@@ -1215,20 +1210,6 @@
         return;
       }
       if (game.mode === "bot" && game.turn !== "w") return;
-      if (game.mode === "online") {
-        if (!game.roomId) {
-          lastTapInfo = `(${r},${c}) no_room`;
-          updateDebugBar();
-          toast("Нет ID комнаты");
-          return;
-        }
-        if (game.turn !== game.myColor) {
-          lastTapInfo = `(${r},${c}) wait_turn`;
-          updateDebugBar();
-          toast(`Ход ${game.turn === "w" ? "белых" : "чёрных"}, ваш цвет: ${game.myColor === "w" ? "белые" : "чёрные"}`);
-          return;
-        }
-      }
 
       if (selected && legalMoves.some(([lr, lc]) => lr === r && lc === c)) {
         lastTapInfo = `move ${selected[0]},${selected[1]}->${r},${c}`;
@@ -1336,7 +1317,7 @@
         const r = snap.val(); game.roomReady = true;
         if (!r) { lastNetError = "room_missing"; toast("Комната не найдена в базе"); renderBoard(); return; }
 
-        const resolvedColor = r.white === cid ? "w" : (r.black === cid ? "b" : color);
+        const resolvedColor = r.white === cid ? "w" : (r.black === cid ? "b" : (color || game.myColor || "w"));
         game.myColor = resolvedColor;
 
         const prevMoves = game.moves;
