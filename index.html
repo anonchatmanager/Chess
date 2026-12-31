@@ -110,7 +110,7 @@
     }
     .btn:active:not(:disabled),
     .btn.pressed:not(:disabled) {
-      transform: scale(0.965);
+      transform: scale(0.96);
       filter: brightness(0.86);
       box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
     }
@@ -308,7 +308,7 @@
     }
     .banner-end, .banner-draw {
       margin-top: 10px;
-      padding: 10px 12px;
+      padding: 12px;
       border-radius: 12px;
       font-weight: 700;
       text-align: center;
@@ -318,9 +318,20 @@
       border: 1px solid rgba(79, 140, 255, 0.45);
     }
     .banner-draw {
-      background: rgba(245, 158, 11, 0.16);
-      border: 1px solid rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.18);
+      border: 1px solid rgba(245, 158, 11, 0.65);
       color: #fde68a;
+    }
+    .debug-bar {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #cbd5e1;
+      word-break: break-all;
     }
   </style>
 </head>
@@ -387,7 +398,7 @@
         </div>
         <button class="btn" id="btnRanked">Рейтинговый поиск (Онлайн)</button>
         <div id="queueBox" class="muted hidden" style="margin-top:8px">
-          Поиск соперника... <button class="chip" id="btnCancelQueue">Отмена</button>
+          Поиск случайного соперника... <button class="chip" id="btnCancelQueue">Отмена</button>
         </div>
 
         <div style="margin-top:12px" class="muted">Сложность бота (награда за победу)</div>
@@ -432,10 +443,10 @@
         </div>
 
         <div id="drawOfferBox" class="banner-draw hidden">
-          <div id="drawOfferText" style="margin-bottom:8px">Предложение ничьей</div>
+          <div id="drawOfferText" style="margin-bottom:10px">Соперник хочет ничью</div>
           <div class="grid2" id="drawRespondBtns">
-            <button class="btn green" id="btnAcceptDraw">Принять</button>
-            <button class="btn secondary" id="btnDeclineDraw">Отклонить</button>
+            <button class="btn green" id="btnAcceptDraw">✅ Принять</button>
+            <button class="btn danger" id="btnDeclineDraw">❌ Отклонить</button>
           </div>
         </div>
 
@@ -444,6 +455,7 @@
           <div class="muted" id="gameStatus">Партия идёт</div>
           <div class="muted" id="moveCount">Ходов: 0</div>
         </div>
+        <div id="debugBar" class="debug-bar">Онлайн: ожидание...</div>
       </div>
 
       <div class="card">
@@ -562,18 +574,27 @@
       { name: "GM", min: 4750, max: 5800 }
     ];
 
-    // Визуальный эффект нажатия + лёгкая вибрация на поддерживаемых устройствах
+    // Визуальный эффект нажатия + лёгкий виброотклик
     document.addEventListener("pointerdown", (e) => {
       const target = e.target.closest(".btn, .chip, nav.bottom button");
       if (!target || target.disabled) return;
       target.classList.add("pressed");
-      if (navigator.vibrate) {
-        try { navigator.vibrate(10); } catch (_) {}
-      }
+      if (navigator.vibrate) { try { navigator.vibrate(10); } catch (_) {} }
     }, { passive: true });
     const clearPressed = () => document.querySelectorAll(".pressed").forEach((el) => el.classList.remove("pressed"));
     document.addEventListener("pointerup", clearPressed, { passive: true });
     document.addEventListener("pointercancel", clearPressed, { passive: true });
+
+    let lastNetError = "нет";
+    function updateDebugBar() {
+      const el = document.getElementById("debugBar");
+      if (!el) return;
+      if (game.mode === "bot") {
+        el.textContent = `mode=bot | turn=${game.turn} | status=${game.status} | db=${dbOnline ? "ok" : "off"}`;
+        return;
+      }
+      el.textContent = `mode=online | db=${dbOnline ? "ok" : "off"} | room=${game.roomId ? game.roomId.slice(-8) : "нет"} | me=${game.myColor} | turn=${game.turn} | offer=${game.drawOffer || "-"} | err=${lastNetError}`;
+    }
 
     function parseTimeControl(tc) {
       const parts = String(tc || "3+0").split("+");
@@ -591,14 +612,11 @@
 
     function pieceSvg(code) {
       if (!code || code.length < 2) return "";
-      const color = code[0];
-      const type = code[1];
-      const isWhite = color === "w";
+      const color = code[0], type = code[1], isWhite = color === "w";
       const fill = isWhite ? "#f8fafc" : "#1e2430";
       const shade = isWhite ? "#cbd5e1" : "#0b0e14";
       const stroke = isWhite ? "#1f2937" : "#94a3b8";
       const highlight = isWhite ? "#ffffff" : "#475569";
-
       const shapes = {
         P: `<ellipse cx="32" cy="54" rx="16" ry="5" fill="${shade}" /><path d="M18 52c2-7 8-10 14-10s12 3 14 10z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" /><circle cx="32" cy="28" r="10.5" fill="${fill}" stroke="${stroke}" stroke-width="2.4" /><ellipse cx="28.5" cy="24" rx="3.2" ry="2" fill="${highlight}" opacity="0.85" />`,
         R: `<ellipse cx="32" cy="55" rx="18" ry="5" fill="${shade}" /><path d="M16 53h32l-3-7H19l-3 7zm5-7h22l-2-23H23l-2 23z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" stroke-linejoin="round" /><path d="M17 15h30v9H17z" fill="${fill}" stroke="${stroke}" stroke-width="2.4" /><path d="M22 15v5M32 15v5M42 15v5" stroke="${stroke}" stroke-width="2.4" />`,
@@ -618,9 +636,7 @@
       toast._t = setTimeout(() => el.classList.add("hidden"), 3200);
     }
 
-    function normNick(nick) {
-      return String(nick || "").trim().toLowerCase().replace(/[^a-z0-9а-яё_-]/gi, "");
-    }
+    function normNick(nick) { return String(nick || "").trim().toLowerCase().replace(/[^a-z0-9а-яё_-]/gi, ""); }
 
     async function hashPass(nickKey, pass) {
       const data = new TextEncoder().encode(`${nickKey}:${pass}`);
@@ -650,17 +666,11 @@
     });
     const db = firebase.database();
 
-    let dbOnline = false;
-    let connectedOnce = false;
-    let presenceRef = null;
-    const connPill = document.getElementById("connPill");
-    const onlinePill = document.getElementById("onlinePill");
+    let dbOnline = false, connectedOnce = false, presenceRef = null;
+    const connPill = document.getElementById("connPill"), onlinePill = document.getElementById("onlinePill");
 
     const watchdog = setTimeout(() => {
-      if (!connectedOnce) {
-        connPill.textContent = "Офлайн / Бот";
-        connPill.className = "pill off";
-      }
+      if (!connectedOnce) { connPill.textContent = "Офлайн / Бот"; connPill.className = "pill off"; updateDebugBar(); }
     }, 6000);
 
     function getProfileKey() { return localStorage.getItem(STORAGE_KEYS.accKey) || cid; }
@@ -675,83 +685,52 @@
 
     function cleanupOldGuestPresence() {
       const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
-      if (!accKey || !dbOnline) return;
-      if (cid !== accKey) {
-        db.ref(`${DB_PATHS.profiles}/${cid}`).remove().catch(() => {});
-        db.ref(`${DB_PATHS.presence}/${cid}`).remove().catch(() => {});
-      }
+      if (!accKey || !dbOnline || cid === accKey) return;
+      db.ref(`${DB_PATHS.profiles}/${cid}`).remove().catch(() => {});
+      db.ref(`${DB_PATHS.presence}/${cid}`).remove().catch(() => {});
     }
 
     db.ref(".info/connected").on("value", (snap) => {
       if (snap.val()) {
-        dbOnline = true;
-        connectedOnce = true;
-        clearTimeout(watchdog);
-        connPill.textContent = "Онлайн v2";
-        connPill.className = "pill ok";
-        bindPresence();
-        cleanupOldGuestPresence();
-        syncProfile();
-        syncAccountProgress();
-        updateResumeCard();
+        dbOnline = true; connectedOnce = true; clearTimeout(watchdog);
+        connPill.textContent = "Онлайн v2"; connPill.className = "pill ok";
+        bindPresence(); cleanupOldGuestPresence(); syncProfile(); syncAccountProgress(); updateResumeCard();
       } else if (connectedOnce) {
-        dbOnline = false;
-        connPill.textContent = "Переподкл...";
-        connPill.className = "pill off";
+        dbOnline = false; connPill.textContent = "Переподкл..."; connPill.className = "pill off";
       }
+      updateDebugBar();
     });
 
     db.ref(DB_PATHS.presence).on("value", (snap) => {
-      const now = Date.now();
-      const val = snap.val() || {};
-      const count = Object.values(val).filter((x) => x && now - (x.ts || 0) < 90000).length;
-      onlinePill.textContent = "Онлайн: " + count;
+      const now = Date.now(), val = snap.val() || {};
+      onlinePill.textContent = "Онлайн: " + Object.values(val).filter((x) => x && now - (x.ts || 0) < 90000).length;
     });
 
     let profilesCache = {};
-    db.ref(DB_PATHS.profiles).on("value", (snap) => {
-      profilesCache = snap.val() || {};
-      renderLeaderboards();
-    });
+    db.ref(DB_PATHS.profiles).on("value", (snap) => { profilesCache = snap.val() || {}; renderLeaderboards(); });
 
     let roomsCache = {};
-    db.ref(DB_PATHS.rooms).on("value", (snap) => {
-      roomsCache = snap.val() || {};
-      renderAdminRooms();
-      updateResumeCard();
-    });
+    db.ref(DB_PATHS.rooms).on("value", (snap) => { roomsCache = snap.val() || {}; renderAdminRooms(); updateResumeCard(); });
 
     function syncProfile() {
       if (!dbOnline) return;
-      const key = getProfileKey();
-      const accKey = localStorage.getItem(STORAGE_KEYS.accKey) || null;
-      const payload = { key, cid, accKey, isGuest: !accKey, nick: me.nick, mmr: me.mmr, wins: me.wins, losses: me.losses, ts: Date.now() };
-      db.ref(`${DB_PATHS.profiles}/${key}`).set(payload).catch(() => {});
+      const key = getProfileKey(), accKey = localStorage.getItem(STORAGE_KEYS.accKey) || null;
+      db.ref(`${DB_PATHS.profiles}/${key}`).set({ key, cid, accKey, isGuest: !accKey, nick: me.nick, mmr: me.mmr, wins: me.wins, losses: me.losses, ts: Date.now() }).catch(() => {});
       db.ref(`${DB_PATHS.presence}/${key}`).set({ key, nick: me.nick, mmr: me.mmr, ts: Date.now() }).catch(() => {});
     }
 
     async function syncAccountProgress() {
       const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
       if (!accKey || !dbOnline) return;
-      await db.ref(`${DB_PATHS.accounts}/${accKey}`).update({
-        nick: me.nick, mmr: me.mmr, wins: me.wins, losses: me.losses,
-        history: (me.history || []).slice(0, 25), updatedAt: Date.now()
-      }).catch(() => {});
+      await db.ref(`${DB_PATHS.accounts}/${accKey}`).update({ nick: me.nick, mmr: me.mmr, wins: me.wins, losses: me.losses, history: (me.history || []).slice(0, 25), updatedAt: Date.now() }).catch(() => {});
     }
 
-    function saveMe() {
-      localStorage.setItem(STORAGE_KEYS.me, JSON.stringify(me));
-      renderLobby();
-      syncProfile();
-      syncAccountProgress();
-    }
+    function saveMe() { localStorage.setItem(STORAGE_KEYS.me, JSON.stringify(me)); renderLobby(); syncProfile(); syncAccountProgress(); }
 
     function getRank(mmr) {
       const val = Math.max(0, Number(mmr) || 0);
       let cur = RANKS[0], next = null;
-      for (let i = 0; i < RANKS.length; i++) {
-        if (val >= RANKS[i].min) { cur = RANKS[i]; next = RANKS[i + 1] || null; }
-      }
+      for (let i = 0; i < RANKS.length; i++) if (val >= RANKS[i].min) { cur = RANKS[i]; next = RANKS[i + 1] || null; }
       return { cur, next };
     }
 
@@ -791,46 +770,28 @@
 
     let selected = null, legalMoves = [], onlineUnSub = null;
     let coachAuto = false, adminAutoPlay = false, adminAutoPlayTimer = null, botMoveTimer = null, coachHint = null, clockInterval = null;
-    let drawBusy = false;
+    let drawBusy = false, prevDrawOffer = null;
 
     function inBounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
-    function findKing(board, color) {
-      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) if (board[r][c] === color + "K") return [r, c];
-      return null;
-    }
+    function findKing(board, color) { for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) if (board[r][c] === color + "K") return [r, c]; return null; }
     function isSquareAttacked(board, tr, tc, byColor) {
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-        const p = board[r][c];
-        if (!p || p[0] !== byColor) continue;
+        const p = board[r][c]; if (!p || p[0] !== byColor) continue;
         const type = p[1];
-        if (type === "P") {
-          const dir = byColor === "w" ? -1 : 1;
-          if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true;
-        } else if (type === "N") {
-          for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) if (r + dr === tr && c + dc === tc) return true;
-        } else if (type === "K") {
-          if (Math.abs(r - tr) <= 1 && Math.abs(c - tc) <= 1) return true;
-        } else {
+        if (type === "P") { const dir = byColor === "w" ? -1 : 1; if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true; }
+        else if (type === "N") { for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) if (r + dr === tr && c + dc === tc) return true; }
+        else if (type === "K") { if (Math.abs(r - tr) <= 1 && Math.abs(c - tc) <= 1) return true; }
+        else {
           const dirs = type === "B" ? [[-1,-1],[-1,1],[1,-1],[1,1]] : type === "R" ? [[-1,0],[1,0],[0,-1],[0,1]] : [[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]];
-          for (const [dr, dc] of dirs) {
-            let nr = r + dr, nc = c + dc;
-            while (inBounds(nr, nc)) { if (nr === tr && nc === tc) return true; if (board[nr][nc]) break; nr += dr; nc += dc; }
-          }
+          for (const [dr, dc] of dirs) { let nr = r + dr, nc = c + dc; while (inBounds(nr, nc)) { if (nr === tr && nc === tc) return true; if (board[nr][nc]) break; nr += dr; nc += dc; } }
         }
       }
       return false;
     }
     function pseudoMoves(board, r, c, castling = null) {
-      const p = board[r][c];
-      if (!p) return [];
+      const p = board[r][c]; if (!p) return [];
       const color = p[0], type = p[1], enemy = color === "w" ? "b" : "w", out = [];
-      const add = (nr, nc) => {
-        if (!inBounds(nr, nc)) return false;
-        const t = board[nr][nc];
-        if (!t) { out.push([nr, nc]); return true; }
-        if (t[0] !== color) out.push([nr, nc]);
-        return false;
-      };
+      const add = (nr, nc) => { if (!inBounds(nr, nc)) return false; const t = board[nr][nc]; if (!t) { out.push([nr, nc]); return true; } if (t[0] !== color) out.push([nr, nc]); return false; };
       const slide = (dirs) => { for (const [dr, dc] of dirs) { let nr = r + dr, nc = c + dc; while (add(nr, nc)) { nr += dr; nc += dc; } } };
       if (type === "P") {
         const dir = color === "w" ? -1 : 1, start = color === "w" ? 6 : 1;
@@ -853,16 +814,10 @@
       return out;
     }
     function applyMoveOnBoard(board, fr, fc, tr, tc, castling = null) {
-      const next = board.map((row) => row.slice());
-      const nextCastling = castling ? Object.assign({}, castling) : null;
-      const p = next[fr][fc];
-      if (!p) return { board: next, castling: nextCastling };
-      const captured = next[tr][tc];
-      next[tr][tc] = p; next[fr][fc] = null;
-      if (p[1] === "K" && Math.abs(tc - fc) === 2) {
-        if (tc === 6) { next[fr][5] = next[fr][7]; next[fr][7] = null; }
-        else if (tc === 2) { next[fr][3] = next[fr][0]; next[fr][0] = null; }
-      }
+      const next = board.map((row) => row.slice()), nextCastling = castling ? Object.assign({}, castling) : null;
+      const p = next[fr][fc]; if (!p) return { board: next, castling: nextCastling };
+      const captured = next[tr][tc]; next[tr][tc] = p; next[fr][fc] = null;
+      if (p[1] === "K" && Math.abs(tc - fc) === 2) { if (tc === 6) { next[fr][5] = next[fr][7]; next[fr][7] = null; } else if (tc === 2) { next[fr][3] = next[fr][0]; next[fr][0] = null; } }
       if (p === "wP" && tr === 0) next[tr][tc] = "wQ";
       if (p === "bP" && tr === 7) next[tr][tc] = "bQ";
       if (nextCastling) {
@@ -930,17 +885,11 @@
       if (!moves.length) return evalBoard(board, side);
       if (maximizing) {
         let best = -Infinity;
-        for (const m of moves.slice(0, 18)) {
-          best = Math.max(best, minimax(applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board, depth - 1, alpha, beta, false, side));
-          alpha = Math.max(alpha, best); if (beta <= alpha) break;
-        }
+        for (const m of moves.slice(0, 18)) { best = Math.max(best, minimax(applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board, depth - 1, alpha, beta, false, side)); alpha = Math.max(alpha, best); if (beta <= alpha) break; }
         return best;
       } else {
         let best = Infinity;
-        for (const m of moves.slice(0, 18)) {
-          best = Math.min(best, minimax(applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board, depth - 1, alpha, beta, true, side));
-          beta = Math.min(beta, best); if (beta <= alpha) break;
-        }
+        for (const m of moves.slice(0, 18)) { best = Math.min(best, minimax(applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board, depth - 1, alpha, beta, true, side)); beta = Math.min(beta, best); if (beta <= alpha) break; }
         return best;
       }
     }
@@ -978,8 +927,7 @@
       adminAutoPlayTimer = setTimeout(() => {
         if (!adminUnlocked || !adminAutoPlay || game.status !== "active" || game.turn !== mySide) return;
         const m = computeAdminBestMove(2); if (!m) return;
-        coachHint = m;
-        document.getElementById("coachHintText").textContent = `ИИ сыграл: ${m.reason}`;
+        coachHint = m; document.getElementById("coachHintText").textContent = `ИИ сыграл: ${m.reason}`;
         executeMove(m.fr, m.fc, m.tr, m.tc);
       }, 320);
     }
@@ -1052,7 +1000,7 @@
       if (game.mode === "online" && game.roomId && game.settledRoomId === game.roomId) return;
       game.settled = true;
       if (game.mode === "online" && game.roomId) game.settledRoomId = game.roomId;
-      game.status = outcome; game.endReason = reason; game.drawOffer = null; coachHint = null;
+      game.status = outcome; game.endReason = reason; game.drawOffer = null; prevDrawOffer = null; coachHint = null;
       clearTimeout(adminAutoPlayTimer); clearTimeout(botMoveTimer);
 
       let delta = 0, epicReason = null;
@@ -1110,12 +1058,13 @@
       const res = applyMoveOnBoard(game.board, fr, fc, tr, tc, game.castling);
       game.board = res.board; game.castling = res.castling; game.lastMove = { fr, fc, tr, tc };
       game.moves += 1; game.turn = moverColor === "w" ? "b" : "w"; game.drawOffer = null;
-      selected = null; legalMoves = []; coachHint = null;
+      selected = null; legalMoves = []; coachHint = null; lastNetError = "нет";
 
       if (capturedKing) {
         const outcome = game.mode === "bot" ? (moverColor === "w" ? "win" : "loss") : "win";
         if (game.mode === "online" && game.roomId) {
-          db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ board: game.board, castling: game.castling, turn: game.turn, moves: game.moves, lastMove: game.lastMove, wTime: game.wTime, bTime: game.bTime, lastClockTs: now, drawOffer: null, status: "finished", winner: game.myColor, endReason: "mate", updatedAt: now }).catch((err) => toast("Ход не ушёл: " + (err?.code || err?.message || "ошибка БД")));
+          db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ board: game.board, castling: game.castling, turn: game.turn, moves: game.moves, lastMove: game.lastMove, wTime: game.wTime, bTime: game.bTime, lastClockTs: now, drawOffer: null, status: "finished", winner: game.myColor, endReason: "mate", updatedAt: now })
+            .catch((err) => { lastNetError = err?.code || err?.message || "err"; updateDebugBar(); toast("Ход не ушёл: " + lastNetError); });
         }
         settleMatch(outcome, "mate"); renderBoard(); return;
       }
@@ -1130,8 +1079,9 @@
           draw: ended && game.status === "draw" ? true : null,
           endReason: ended ? game.endReason : null, updatedAt: now
         }).catch((err) => {
+          lastNetError = err?.code || err?.message || "err";
           Object.assign(game, prevSnapshot); game.status = "active"; game.settled = false; renderBoard();
-          toast("Ход не ушёл: " + (err?.code || err?.message || "ошибка БД"));
+          toast("Ход не ушёл: " + lastNetError);
         });
       }
 
@@ -1194,8 +1144,13 @@
       const drawBox = document.getElementById("drawOfferBox"), drawRespond = document.getElementById("drawRespondBtns");
       if (game.status === "active" && game.mode === "online" && game.drawOffer) {
         drawBox.classList.remove("hidden");
-        if (game.drawOffer === game.myColor) { document.getElementById("drawOfferText").textContent = "Вы предложили ничью. Ждём ответ соперника..."; drawRespond.classList.add("hidden"); }
-        else { document.getElementById("drawOfferText").textContent = "Соперник предлагает ничью"; drawRespond.classList.remove("hidden"); }
+        if (game.drawOffer === game.myColor) {
+          document.getElementById("drawOfferText").textContent = "Вы предложили ничью. Ждём ответ соперника...";
+          drawRespond.classList.add("hidden");
+        } else {
+          document.getElementById("drawOfferText").textContent = `${game.oppName || "Соперник"} хочет ничью`;
+          drawRespond.classList.remove("hidden");
+        }
       } else drawBox.classList.add("hidden");
 
       const banner = document.getElementById("endBanner");
@@ -1211,6 +1166,7 @@
         document.getElementById("gameStatus").textContent = "Партия завершена";
       }
       renderGameControls();
+      updateDebugBar();
     }
 
     function renderGameControls() {
@@ -1221,16 +1177,9 @@
 
       const btnDraw = document.getElementById("btnDraw");
       if (btnDraw) {
-        if (game.mode === "bot") {
-          btnDraw.disabled = false;
-          btnDraw.textContent = "Ничья (бот)";
-        } else if (game.drawOffer === game.myColor) {
-          btnDraw.disabled = true;
-          btnDraw.textContent = "Ничья предложена";
-        } else {
-          btnDraw.disabled = drawBusy;
-          btnDraw.textContent = drawBusy ? "Отправка..." : "Ничья";
-        }
+        if (game.mode === "bot") { btnDraw.disabled = false; btnDraw.textContent = "Ничья"; }
+        else if (game.drawOffer === game.myColor) { btnDraw.disabled = true; btnDraw.textContent = "Запрос отправлен..."; }
+        else { btnDraw.disabled = drawBusy; btnDraw.textContent = drawBusy ? "Отправка..." : "Ничья"; }
       }
     }
 
@@ -1264,7 +1213,8 @@
       document.getElementById("btnRanked").disabled = true;
 
       queueRef = db.ref(`${DB_PATHS.queue}/${cid}`);
-      queueRef.set({ cid, nick: me.nick, mmr: me.mmr, tc, ts: Date.now() }).catch((err) => toast("Ошибка очереди: " + (err?.code || err?.message || "нет прав")));
+      queueRef.set({ cid, nick: me.nick, mmr: me.mmr, tc, ts: Date.now() })
+        .catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ошибка очереди: " + lastNetError); });
 
       const tryPair = () => {
         db.ref(DB_PATHS.queue).once("value").then((snap) => {
@@ -1284,7 +1234,7 @@
             db.ref(`${DB_PATHS.matches}/${opp.cid}`).set({ roomId, color: "b", tc, ts: Date.now() }),
             db.ref(`${DB_PATHS.queue}/${cid}`).remove().catch(() => {}),
             db.ref(`${DB_PATHS.queue}/${opp.cid}`).remove().catch(() => {})
-          ])).catch((err) => toast("Ошибка создания комнаты: " + (err?.code || err?.message || "нет прав")));
+          ])).catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ошибка создания комнаты: " + lastNetError); });
         });
       };
 
@@ -1300,7 +1250,7 @@
     function attachOnlineRoom(roomId, color, savedTc = null) {
       if (onlineUnSub) onlineUnSub();
       clearTimeout(botMoveTimer);
-      drawBusy = false;
+      drawBusy = false; prevDrawOffer = null; lastNetError = "нет";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
@@ -1314,11 +1264,18 @@
       const ref = db.ref(`${DB_PATHS.rooms}/${roomId}`);
       const cb = (snap) => {
         const r = snap.val(); game.roomReady = true;
-        if (!r) { toast("Комната не найдена в базе"); renderBoard(); return; }
+        if (!r) { lastNetError = "room_missing"; toast("Комната не найдена в базе"); renderBoard(); return; }
         const prevMoves = game.moves;
+        const incomingOffer = r.drawOffer || null;
+
+        if (prevDrawOffer === game.myColor && !incomingOffer && r.status === "active") {
+          toast("Соперник отклонил ничью");
+        }
+        prevDrawOffer = incomingOffer;
+
         game.board = normalizeBoard(r.board); game.castling = normalizeCastling(r.castling);
         game.turn = r.turn === "b" ? "b" : "w"; game.moves = Number(r.moves) || 0;
-        game.lastMove = r.lastMove || null; game.tc = r.tc || game.tc; game.drawOffer = r.drawOffer || null;
+        game.lastMove = r.lastMove || null; game.tc = r.tc || game.tc; game.drawOffer = incomingOffer;
         if (game.moves !== prevMoves) { selected = null; legalMoves = []; }
         const parsed = parseTimeControl(game.tc);
         game.incMs = typeof r.incMs === "number" ? r.incMs : parsed.incMs;
@@ -1342,7 +1299,7 @@
 
     function startBotGame(savedGame = null) {
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
-      clearTimeout(botMoveTimer); drawBusy = false;
+      clearTimeout(botMoveTimer); drawBusy = false; prevDrawOffer = null; lastNetError = "нет";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
@@ -1491,29 +1448,13 @@
 
     document.getElementById("btnDraw").onclick = () => {
       if (game.status !== "active" || drawBusy) return;
-      if (game.mode === "bot") {
-        settleMatch("draw", "draw");
-        renderBoard();
-        return;
-      }
-      if (!game.roomId) {
-        toast("Нет ID комнаты для ничьей");
-        return;
-      }
-      drawBusy = true;
-      renderGameControls();
+      if (game.mode === "bot") { settleMatch("draw", "draw"); renderBoard(); return; }
+      if (!game.roomId) { toast("Нет ID комнаты для ничьей"); return; }
+      drawBusy = true; lastNetError = "нет"; renderGameControls();
       db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ drawOffer: game.myColor })
-        .then(() => {
-          game.drawOffer = game.myColor;
-          toast("Предложение ничьей отправлено сопернику");
-        })
-        .catch((err) => {
-          toast("Ничья не отправлена: " + (err?.code || err?.message || "ошибка БД"));
-        })
-        .finally(() => {
-          drawBusy = false;
-          renderBoard();
-        });
+        .then(() => { game.drawOffer = game.myColor; prevDrawOffer = game.myColor; toast("Предложение ничьей отправлено сопернику"); })
+        .catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ничья не отправлена: " + lastNetError); })
+        .finally(() => { drawBusy = false; renderBoard(); });
     };
 
     document.getElementById("btnAcceptDraw").onclick = () => {
@@ -1521,19 +1462,15 @@
       if (!game.drawOffer || game.drawOffer === game.myColor) return;
       drawBusy = true;
       db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ status: "finished", draw: true, drawOffer: null, endReason: "draw", finishedAt: Date.now() })
-        .catch((err) => toast("Ошибка принятия ничьей: " + (err?.code || err?.message || "ошибка БД")))
-        .finally(() => {
-          drawBusy = false;
-          settleMatch("draw", "draw");
-          renderBoard();
-        });
+        .catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ошибка принятия ничьей: " + lastNetError); })
+        .finally(() => { drawBusy = false; settleMatch("draw", "draw"); renderBoard(); });
     };
 
     document.getElementById("btnDeclineDraw").onclick = () => {
       if (game.mode !== "online" || !game.roomId) return;
-      game.drawOffer = null;
-      db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ drawOffer: null }).catch(() => {});
-      renderBoard(); toast("Ничья отклонена");
+      game.drawOffer = null; prevDrawOffer = null;
+      db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ drawOffer: null }).catch((err) => { lastNetError = err?.code || err?.message || "err"; });
+      renderBoard(); toast("Вы отклонили ничью");
     };
 
     document.getElementById("btnSkipPost").onclick = () => { if (game.status !== "active") switchTab("play"); };
