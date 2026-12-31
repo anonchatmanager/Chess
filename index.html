@@ -650,13 +650,13 @@
     document.documentElement.dataset.theme = theme;
 
     firebase.initializeApp({
-      apiKey: "AIzaSyBtFDiY-J2r-Bltrcyx5jEVUgUEnaMEb_c",
-      authDomain: "chess-4df89.firebaseapp.com",
-      projectId: "chess-4df89",
-      storageBucket: "chess-4df89.firebasestorage.app",
-      messagingSenderId: "378386929174",
-      appId: "1:378386929174:web:de16ca65cf79f1cce6c737",
-      databaseURL: "https://chess-4df89-default-rtdb.europe-west1.firebasedatabase.app"
+      apiKey: "AIzaSyCMA3rUd_r88LRALzFGOmI051bqU0-lFIY",
+      authDomain: "anonim-51fae.firebaseapp.com",
+      databaseURL: "https://anonim-51fae-default-rtdb.europe-west1.firebasedatabase.app",
+      projectId: "anonim-51fae",
+      storageBucket: "anonim-51fae.firebasestorage.app",
+      messagingSenderId: "1058710748439",
+      appId: "1:1058710748439:web:6028ca02fc1dc3891d0b52"
     });
     const db = firebase.database();
 
@@ -1315,7 +1315,7 @@
             board: game.board, castling: game.castling, turn: game.turn, moves: game.moves,
             lastMove: game.lastMove, wTime: game.wTime, bTime: game.bTime, lastClockTs: now,
             drawOffer: null, status: "finished", winner: game.myColor, endReason: "mate", updatedAt: now
-          }).catch(() => { toast("Ошибка отправки хода в онлайн"); });
+          }).catch((err) => { toast("Ход не ушёл: " + (err?.code || err?.message || "ошибка БД")); });
         }
         settleMatch(outcome, "mate");
         renderBoard();
@@ -1334,12 +1334,12 @@
           draw: ended && game.status === "draw" ? true : null,
           endReason: ended ? game.endReason : null,
           updatedAt: now
-        }).catch(() => {
+        }).catch((err) => {
           Object.assign(game, prevSnapshot);
           game.status = "active";
           game.settled = false;
           renderBoard();
-          toast("Не удалось отправить ход (проверьте сеть/правила БД)");
+          toast("Ход не ушёл: " + (err?.code || err?.message || "ошибка БД"));
         });
       }
 
@@ -1499,8 +1499,9 @@
       }
     }
 
-    let queueRef = null, matchSub = null;
+    let queueRef = null, matchSub = null, queueWatch = null, onQueueChange = null;
     function cancelQueue() {
+      if (queueWatch && onQueueChange) { queueWatch.off("value", onQueueChange); queueWatch = null; onQueueChange = null; }
       if (queueRef) { queueRef.remove().catch(() => {}); queueRef = null; }
       if (matchSub) { matchSub.off(); matchSub = null; }
       document.getElementById("queueBox").classList.add("hidden");
@@ -1515,12 +1516,17 @@
       document.getElementById("btnRanked").disabled = true;
 
       queueRef = db.ref(`${DB_PATHS.queue}/${cid}`);
-      queueRef.set({ cid, nick: me.nick, mmr: me.mmr, tc, ts: Date.now() }).catch(() => {});
+      queueRef.set({ cid, nick: me.nick, mmr: me.mmr, tc, ts: Date.now() }).catch((err) => {
+        toast("Ошибка очереди: " + (err?.code || err?.message || "нет прав"));
+      });
 
-      db.ref(DB_PATHS.queue).once("value").then((snap) => {
-        const val = snap.val() || {};
-        const opp = Object.values(val).find((x) => x && x.cid !== cid && x.tc === tc && Date.now() - (x.ts || 0) < 60000);
-        if (opp) {
+      const tryPair = () => {
+        db.ref(DB_PATHS.queue).once("value").then((snap) => {
+          const val = snap.val() || {};
+          const opp = Object.values(val).find((x) => x && x.cid !== cid && x.tc === tc && Date.now() - (x.ts || 0) < 60000);
+          if (!opp) return;
+          if (String(cid) > String(opp.cid)) return;
+
           const { baseMs, incMs } = parseTimeControl(tc);
           const roomId = "room_" + [cid, opp.cid].sort().join("_") + "_" + Date.now().toString(36);
           const roomData = {
@@ -1531,20 +1537,30 @@
             wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null,
             status: "active", createdAt: Date.now()
           };
-          db.ref(`${DB_PATHS.rooms}/${roomId}`).set(roomData).then(() => {
-            db.ref(`${DB_PATHS.matches}/${cid}`).set({ roomId, color: "w", ts: Date.now() });
-            db.ref(`${DB_PATHS.matches}/${opp.cid}`).set({ roomId, color: "b", ts: Date.now() });
-            db.ref(`${DB_PATHS.queue}/${opp.cid}`).remove().catch(() => {});
-          });
-        }
-      });
+          db.ref(`${DB_PATHS.rooms}/${roomId}`).set(roomData)
+            .then(() => Promise.all([
+              db.ref(`${DB_PATHS.matches}/${cid}`).set({ roomId, color: "w", tc, ts: Date.now() }),
+              db.ref(`${DB_PATHS.matches}/${opp.cid}`).set({ roomId, color: "b", tc, ts: Date.now() }),
+              db.ref(`${DB_PATHS.queue}/${cid}`).remove().catch(() => {}),
+              db.ref(`${DB_PATHS.queue}/${opp.cid}`).remove().catch(() => {})
+            ]))
+            .catch((err) => {
+              toast("Ошибка создания комнаты: " + (err?.code || err?.message || "нет прав"));
+            });
+        });
+      };
+
+      tryPair();
+      queueWatch = db.ref(DB_PATHS.queue);
+      onQueueChange = () => tryPair();
+      queueWatch.on("value", onQueueChange);
 
       matchSub = db.ref(`${DB_PATHS.matches}/${cid}`);
       matchSub.on("value", (snap) => {
         const m = snap.val();
         if (!m || !m.roomId) return;
         cancelQueue();
-        attachOnlineRoom(m.roomId, m.color || "w", tc);
+        attachOnlineRoom(m.roomId, m.color || "w", m.tc || tc);
         snap.ref.remove().catch(() => {});
       });
     }
