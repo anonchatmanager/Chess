@@ -584,14 +584,18 @@
     document.addEventListener("pointercancel", clearPressed, { passive: true });
 
     let lastNetError = "нет";
+    let lastTapInfo = "-";
+    let roomSnapCount = 0;
+    let lastOfferLog = "-";
+
     function updateDebugBar() {
       const el = document.getElementById("debugBar");
       if (!el) return;
       if (game.mode === "bot") {
-        el.textContent = `mode=bot | turn=${game.turn} | status=${game.status} | db=${dbOnline ? "ok" : "off"}`;
+        el.textContent = `mode=bot | turn=${game.turn} | status=${game.status} | db=${dbOnline ? "ok" : "off"} | tap=${lastTapInfo}`;
         return;
       }
-      el.textContent = `mode=online | db=${dbOnline ? "ok" : "off"} | room=${game.roomId ? game.roomId.slice(-8) : "нет"} | me=${game.myColor} | turn=${game.turn} | offer=${game.drawOffer || "-"} | err=${lastNetError}`;
+      el.textContent = `mode=online | db=${dbOnline ? "ok" : "off"} | room=${game.roomId ? game.roomId.slice(-8) : "нет"} | me=${game.myColor} | turn=${game.turn} | offer=${game.drawOffer || "-"} | lastOffer=${lastOfferLog} | snap=${roomSnapCount} | err=${lastNetError} | tap=${lastTapInfo}`;
     }
 
     function parseTimeControl(tc) {
@@ -747,10 +751,15 @@
 
     function defaultCastling() { return { wK: true, wQ: true, bK: true, bQ: true }; }
     function normalizeBoard(raw) {
-      if (!Array.isArray(raw) || raw.length !== 8) return initBoard();
-      return raw.map((row) => {
-        const src = Array.isArray(row) ? row : [];
-        return Array.from({ length: 8 }, (_, c) => (typeof src[c] === "string" && src[c].length === 2 ? src[c] : null));
+      if (!raw) return initBoard();
+      const rows = Array.isArray(raw) ? raw : Object.values(raw);
+      if (rows.length !== 8) return initBoard();
+      return rows.map((row) => {
+        const cells = Array.isArray(row) ? row : (row && typeof row === "object" ? Object.values(row) : []);
+        return Array.from({ length: 8 }, (_, c) => {
+          const v = cells[c];
+          return typeof v === "string" && v.length === 2 ? v : null;
+        });
       });
     }
     function normalizeCastling(raw) { return Object.assign(defaultCastling(), raw && typeof raw === "object" ? raw : {}); }
@@ -832,10 +841,20 @@
       }
       return { board: next, castling: nextCastling };
     }
-    function isKingInCheck(board, color) { const k = findKing(board, color); return k ? isSquareAttacked(board, k[0], k[1], color === "w" ? "b" : "w") : false; }
+    function isKingInCheck(board, color) {
+      const k = findKing(board, color);
+      if (!k) return false;
+      return isSquareAttacked(board, k[0], k[1], color === "w" ? "b" : "w");
+    }
     function getSafeLegalMoves(board, r, c, castling = game.castling) {
-      const p = board[r][c]; if (!p) return [];
-      return pseudoMoves(board, r, c, castling).filter(([tr, tc]) => !isKingInCheck(applyMoveOnBoard(board, r, c, tr, tc, castling).board, p[0]));
+      const safeBoard = normalizeBoard(board);
+      const p = safeBoard[r]?.[c];
+      if (!p) return [];
+      const safeCastling = normalizeCastling(castling);
+      return pseudoMoves(safeBoard, r, c, safeCastling).filter(([tr, tc]) => {
+        const next = applyMoveOnBoard(safeBoard, r, c, tr, tc, safeCastling).board;
+        return !isKingInCheck(next, p[0]);
+      });
     }
     function hasAnySafeMove(board, color, castling = game.castling) {
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const p = board[r][c]; if (p && p[0] === color && getSafeLegalMoves(board, r, c, castling).length > 0) return true; }
@@ -1184,16 +1203,56 @@
     }
 
     function onSquareClick(r, c) {
-      if (game.status !== "active") { toast("Партия уже завершена"); return; }
+      game.board = normalizeBoard(game.board);
+      game.castling = normalizeCastling(game.castling);
+      const piece = game.board[r]?.[c] || null;
+      const mySide = game.mode === "bot" ? "w" : game.myColor;
+
+      if (game.status !== "active") {
+        lastTapInfo = `(${r},${c}) finished`;
+        updateDebugBar();
+        toast("Партия уже завершена");
+        return;
+      }
       if (game.mode === "bot" && game.turn !== "w") return;
       if (game.mode === "online") {
-        if (!game.roomId) { toast("Нет ID комнаты"); return; }
-        if (game.turn !== game.myColor) { toast(`Ход ${game.turn === "w" ? "белых" : "чёрных"}, ваш цвет: ${game.myColor === "w" ? "белые" : "чёрные"}`); return; }
+        if (!game.roomId) {
+          lastTapInfo = `(${r},${c}) no_room`;
+          updateDebugBar();
+          toast("Нет ID комнаты");
+          return;
+        }
+        if (game.turn !== game.myColor) {
+          lastTapInfo = `(${r},${c}) wait_turn`;
+          updateDebugBar();
+          toast(`Ход ${game.turn === "w" ? "белых" : "чёрных"}, ваш цвет: ${game.myColor === "w" ? "белые" : "чёрные"}`);
+          return;
+        }
       }
-      const piece = game.board[r][c], mySide = game.mode === "bot" ? "w" : game.myColor;
-      if (selected && legalMoves.some(([lr, lc]) => lr === r && lc === c)) { executeMove(selected[0], selected[1], r, c); return; }
-      if (piece && piece[0] === mySide) { selected = [r, c]; legalMoves = getSafeLegalMoves(game.board, r, c, game.castling); renderBoard(); }
-      else { selected = null; legalMoves = []; renderBoard(); }
+
+      if (selected && legalMoves.some(([lr, lc]) => lr === r && lc === c)) {
+        lastTapInfo = `move ${selected[0]},${selected[1]}->${r},${c}`;
+        executeMove(selected[0], selected[1], r, c);
+        return;
+      }
+
+      if (piece && piece[0] === mySide) {
+        try {
+          selected = [r, c];
+          legalMoves = getSafeLegalMoves(game.board, r, c, game.castling);
+          lastTapInfo = `sel ${piece}@${r},${c} m=${legalMoves.length}`;
+        } catch (err) {
+          selected = null;
+          legalMoves = [];
+          lastTapInfo = `err:${err?.message || "moves"}`;
+        }
+        renderBoard();
+      } else {
+        selected = null;
+        legalMoves = [];
+        lastTapInfo = `clear@${r},${c} p=${piece || "-"}`;
+        renderBoard();
+      }
     }
 
     let queueRef = null, matchSub = null, queueWatch = null, onQueueChange = null;
@@ -1257,9 +1316,10 @@
     }
 
     function attachOnlineRoom(roomId, color, savedTc = null) {
-      if (onlineUnSub) onlineUnSub();
+      if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
       clearTimeout(botMoveTimer);
-      drawBusy = false; prevDrawOffer = null; lastNetError = "нет";
+      drawBusy = false; prevDrawOffer = null; lastNetError = "нет"; lastTapInfo = "-";
+      roomSnapCount = 0; lastOfferLog = "-";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
@@ -1272,6 +1332,7 @@
 
       const ref = db.ref(`${DB_PATHS.rooms}/${roomId}`);
       const cb = (snap) => {
+        roomSnapCount += 1;
         const r = snap.val(); game.roomReady = true;
         if (!r) { lastNetError = "room_missing"; toast("Комната не найдена в базе"); renderBoard(); return; }
 
@@ -1280,6 +1341,7 @@
 
         const prevMoves = game.moves;
         const incomingOffer = r.drawOffer || null;
+        lastOfferLog = incomingOffer || "-";
 
         if (prevDrawOffer === resolvedColor && !incomingOffer && r.status === "active") {
           toast("Соперник отклонил ничью");
@@ -1312,7 +1374,7 @@
 
     function startBotGame(savedGame = null) {
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
-      clearTimeout(botMoveTimer); drawBusy = false; prevDrawOffer = null; lastNetError = "нет";
+      clearTimeout(botMoveTimer); drawBusy = false; prevDrawOffer = null; lastNetError = "нет"; lastTapInfo = "-";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
@@ -1468,7 +1530,7 @@
       if (!game.roomId) { toast("Нет ID комнаты для ничьей"); return; }
       drawBusy = true; lastNetError = "нет"; renderGameControls();
       db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ drawOffer: game.myColor })
-        .then(() => { game.drawOffer = game.myColor; prevDrawOffer = game.myColor; toast("Предложение ничьей отправлено сопернику"); })
+        .then(() => { game.drawOffer = game.myColor; prevDrawOffer = game.myColor; lastOfferLog = game.myColor; toast("Предложение ничьей отправлено сопернику"); })
         .catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ничья не отправлена: " + lastNetError); })
         .finally(() => { drawBusy = false; renderBoard(); });
     };
