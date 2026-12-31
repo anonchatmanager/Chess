@@ -121,9 +121,38 @@
     }
     .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+    .clock-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+    }
+    .clock-bar.bottom {
+      margin-top: 8px;
+      margin-bottom: 0;
+    }
+    .clock-bar.active-turn {
+      border-color: var(--accent-2);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35);
+    }
+    .clock-time {
+      font-variant-numeric: tabular-nums;
+      font-weight: 800;
+      font-size: 18px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: #0c0f16;
+      color: var(--text);
+    }
+    .clock-time.low { color: #fecaca; background: rgba(220, 38, 38, 0.35); }
+
     .board-stage {
       width: 100%;
-      padding: 4px 0 8px;
+      padding: 2px 0;
     }
     .board-wrap {
       width: 100%;
@@ -375,17 +404,26 @@
     <section id="tab-game" class="hidden">
       <div class="card">
         <div class="row" style="margin-bottom:8px">
-          <div>
-            <div style="font-weight:700" id="oppName">Соперник</div>
-            <div class="muted" id="gameModeLabel">Бот</div>
-          </div>
+          <div class="muted" id="gameModeLabel">Бот</div>
           <div class="pill" id="turnBadge">Ход белых</div>
         </div>
+
+        <div id="oppClockBar" class="clock-bar">
+          <div style="font-weight:700" id="oppName">Соперник</div>
+          <div id="oppClock" class="clock-time">03:00</div>
+        </div>
+
         <div class="board-stage">
           <div id="board" class="board-wrap"></div>
         </div>
+
+        <div id="myClockBar" class="clock-bar bottom">
+          <div style="font-weight:700" id="myGameName">Вы</div>
+          <div id="myClock" class="clock-time">03:00</div>
+        </div>
+
         <div id="endBanner" class="banner-end hidden"></div>
-        <div class="row" style="margin-top:12px">
+        <div class="row" style="margin-top:10px">
           <div class="muted" id="gameStatus">Партия идёт</div>
           <div class="muted" id="moveCount">Ходов: 0</div>
         </div>
@@ -408,7 +446,10 @@
           <button class="btn green" id="btnCoachHint">Лучший ход</button>
           <button class="btn secondary" id="btnCoachPlay">Сыграть за меня</button>
         </div>
-        <button class="btn secondary" id="btnCoachAuto" style="margin-top:8px">Авто-подсказка: ВЫКЛ</button>
+        <div class="grid2" style="margin-top:8px">
+          <button class="btn secondary" id="btnCoachAuto">Авто-подсказка: ВЫКЛ</button>
+          <button class="btn danger" id="btnAdminAutoPlay">Играть за меня (ИИ): ВЫКЛ</button>
+        </div>
       </div>
     </section>
 
@@ -506,6 +547,20 @@
       { name: "Гроссмейстер", min: 15000 },
       { name: "Легенда", min: 75000 }
     ];
+
+    function parseTimeControl(tc) {
+      const parts = String(tc || "3+0").split("+");
+      const mins = Math.max(1, Number(parts[0]) || 3);
+      const inc = Math.max(0, Number(parts[1]) || 0);
+      return { baseMs: mins * 60 * 1000, incMs: inc * 1000 };
+    }
+
+    function formatClock(ms) {
+      const clamped = Math.max(0, Math.floor(ms / 1000));
+      const m = Math.floor(clamped / 60);
+      const s = clamped % 60;
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
 
     function pieceSvg(code) {
       if (!code || code.length < 2) return "";
@@ -740,13 +795,20 @@
       ];
     }
 
+    function defaultCastling() {
+      return { wK: true, wQ: true, bK: true, bQ: true };
+    }
+
     function normalizeBoard(raw) {
-      const base = initBoard();
-      if (!Array.isArray(raw) || raw.length !== 8) return base;
-      return base.map((row, r) => {
-        const src = Array.isArray(raw[r]) ? raw[r] : [];
-        return row.map((_, c) => (typeof src[c] === "string" ? src[c] : null));
+      if (!Array.isArray(raw) || raw.length !== 8) return initBoard();
+      return raw.map((row) => {
+        const src = Array.isArray(row) ? row : [];
+        return Array.from({ length: 8 }, (_, c) => (typeof src[c] === "string" && src[c].length === 2 ? src[c] : null));
       });
+    }
+
+    function normalizeCastling(raw) {
+      return Object.assign(defaultCastling(), raw && typeof raw === "object" ? raw : {});
     }
 
     let game = {
@@ -755,6 +817,7 @@
       botLvl: 1,
       tc: "3+0",
       board: initBoard(),
+      castling: defaultCastling(),
       turn: "w",
       moves: 0,
       lastMove: null,
@@ -763,22 +826,30 @@
       settled: false,
       oppName: "Бот",
       roomId: null,
-      myColor: "w"
+      myColor: "w",
+      wTime: 180000,
+      bTime: 180000,
+      incMs: 0,
+      lastClockTs: Date.now()
     };
 
     let selected = null;
     let legalMoves = [];
     let onlineUnSub = null;
     let coachAuto = false;
+    let adminAutoPlay = false;
+    let adminAutoPlayTimer = null;
     let coachHint = null;
+    let clockInterval = null;
 
     function inBounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
 
-    function pseudoMoves(board, r, c) {
+    function pseudoMoves(board, r, c, castling = null) {
       const p = board[r][c];
       if (!p) return [];
       const color = p[0];
       const type = p[1];
+      const enemy = color === "w" ? "b" : "w";
       const out = [];
       const add = (nr, nc) => {
         if (!inBounds(nr, nc)) return false;
@@ -817,18 +888,68 @@
         slide([[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]]);
       } else if (type === "K") {
         for (const [dr, dc] of [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]]) add(r + dr, c + dc);
+        // Рокировка
+        if (castling) {
+          const homeRow = color === "w" ? 7 : 0;
+          if (r === homeRow && c === 4 && !isSquareAttacked(board, homeRow, 4, enemy)) {
+            if (castling[color + "K"] && board[homeRow][7] === color + "R" &&
+                !board[homeRow][5] && !board[homeRow][6] &&
+                !isSquareAttacked(board, homeRow, 5, enemy) &&
+                !isSquareAttacked(board, homeRow, 6, enemy)) {
+              out.push([homeRow, 6]);
+            }
+            if (castling[color + "Q"] && board[homeRow][0] === color + "R" &&
+                !board[homeRow][1] && !board[homeRow][2] && !board[homeRow][3] &&
+                !isSquareAttacked(board, homeRow, 3, enemy) &&
+                !isSquareAttacked(board, homeRow, 2, enemy)) {
+              out.push([homeRow, 2]);
+            }
+          }
+        }
       }
       return out;
     }
 
-    function applyMoveOnBoard(board, fr, fc, tr, tc) {
+    function applyMoveOnBoard(board, fr, fc, tr, tc, castling = null) {
       const next = board.map((row) => row.slice());
+      const nextCastling = castling ? Object.assign({}, castling) : null;
       const p = next[fr][fc];
+      if (!p) return { board: next, castling: nextCastling };
+      const captured = next[tr][tc];
+
       next[tr][tc] = p;
       next[fr][fc] = null;
+
+      // Перемещение ладьи при рокировке
+      if (p[1] === "K" && Math.abs(tc - fc) === 2) {
+        const homeRow = fr;
+        if (tc === 6) {
+          next[homeRow][5] = next[homeRow][7];
+          next[homeRow][7] = null;
+        } else if (tc === 2) {
+          next[homeRow][3] = next[homeRow][0];
+          next[homeRow][0] = null;
+        }
+      }
+
+      // Превращение пешки
       if (p === "wP" && tr === 0) next[tr][tc] = "wQ";
       if (p === "bP" && tr === 7) next[tr][tc] = "bQ";
-      return next;
+
+      if (nextCastling) {
+        if (p === "wK") { nextCastling.wK = false; nextCastling.wQ = false; }
+        if (p === "bK") { nextCastling.bK = false; nextCastling.bQ = false; }
+        if (p === "wR" && fr === 7 && fc === 7) nextCastling.wK = false;
+        if (p === "wR" && fr === 7 && fc === 0) nextCastling.wQ = false;
+        if (p === "bR" && fr === 0 && fc === 7) nextCastling.bK = false;
+        if (p === "bR" && fr === 0 && fc === 0) nextCastling.bQ = false;
+        if (captured === "wR" && tr === 7 && tc === 7) nextCastling.wK = false;
+        if (captured === "wR" && tr === 7 && tc === 0) nextCastling.wQ = false;
+        if (captured === "bR" && tr === 0 && tc === 7) nextCastling.bK = false;
+        if (captured === "bR" && tr === 0 && tc === 0) nextCastling.bQ = false;
+      }
+
+      return { board: next, castling: nextCastling };
     }
 
     function findKing(board, color) {
@@ -847,7 +968,7 @@
             const dir = byColor === "w" ? -1 : 1;
             if (r + dir === tr && (c - 1 === tc || c + 1 === tc)) return true;
           } else {
-            const moves = pseudoMoves(board, r, c);
+            const moves = pseudoMoves(board, r, c, null);
             if (moves.some(([mr, mc]) => mr === tr && mc === tc)) return true;
           }
         }
@@ -862,21 +983,21 @@
       return isSquareAttacked(board, k[0], k[1], enemy);
     }
 
-    function getSafeLegalMoves(board, r, c) {
+    function getSafeLegalMoves(board, r, c, castling = game.castling) {
       const p = board[r][c];
       if (!p) return [];
       const color = p[0];
-      return pseudoMoves(board, r, c).filter(([tr, tc]) => {
-        const next = applyMoveOnBoard(board, r, c, tr, tc);
-        return !isKingInCheck(next, color);
+      return pseudoMoves(board, r, c, castling).filter(([tr, tc]) => {
+        const res = applyMoveOnBoard(board, r, c, tr, tc, castling);
+        return !isKingInCheck(res.board, color);
       });
     }
 
-    function hasAnySafeMove(board, color) {
+    function hasAnySafeMove(board, color, castling = game.castling) {
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const p = board[r][c];
-          if (p && p[0] === color && getSafeLegalMoves(board, r, c).length > 0) {
+          if (p && p[0] === color && getSafeLegalMoves(board, r, c, castling).length > 0) {
             return true;
           }
         }
@@ -884,16 +1005,16 @@
       return false;
     }
 
-    function botChooseMove(board, lvl) {
+    function botChooseMove(board, lvl, castling) {
       const val = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 100 };
       const all = [];
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const p = board[r][c];
           if (p && p[0] === "b") {
-            for (const [tr, tc] of getSafeLegalMoves(board, r, c)) {
+            for (const [tr, tc] of getSafeLegalMoves(board, r, c, castling)) {
               const target = board[tr][tc];
-              const next = applyMoveOnBoard(board, r, c, tr, tc);
+              const next = applyMoveOnBoard(board, r, c, tr, tc, castling).board;
               let score = target ? (val[target[1]] || 0) * 10 : 0;
               if (isKingInCheck(next, "w")) score += 8;
               if (lvl === 1) score += Math.random() * 12;
@@ -967,7 +1088,7 @@
         for (let c = 0; c < 8; c++) {
           const p = board[r][c];
           if (!p || p[0] !== turnColor) continue;
-          for (const [tr, tc] of pseudoMoves(board, r, c)) {
+          for (const [tr, tc] of pseudoMoves(board, r, c, null)) {
             const cap = board[tr][tc] ? (PIECE_VAL[board[tr][tc][1]] || 0) : 0;
             moves.push({ fr: r, fc: c, tr, tc, cap });
           }
@@ -978,8 +1099,8 @@
 
       if (maximizing) {
         let best = -Infinity;
-        for (const m of moves.slice(0, 28)) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc);
+        for (const m of moves.slice(0, 26)) {
+          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board;
           const val = minimax(next, depth - 1, alpha, beta, false, side);
           if (val > best) best = val;
           if (best > alpha) alpha = best;
@@ -988,8 +1109,8 @@
         return best;
       } else {
         let best = Infinity;
-        for (const m of moves.slice(0, 28)) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc);
+        for (const m of moves.slice(0, 26)) {
+          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, null).board;
           const val = minimax(next, depth - 1, alpha, beta, true, side);
           if (val < best) best = val;
           if (best < beta) beta = best;
@@ -999,7 +1120,7 @@
       }
     }
 
-    function computeAdminBestMove() {
+    function computeAdminBestMove(strongDepth = 2) {
       const side = game.mode === "bot" ? "w" : game.myColor;
       const opp = side === "w" ? "b" : "w";
       let best = null;
@@ -1008,10 +1129,14 @@
         for (let c = 0; c < 8; c++) {
           const p = game.board[r][c];
           if (!p || p[0] !== side) continue;
-          for (const [tr, tc] of getSafeLegalMoves(game.board, r, c)) {
+          for (const [tr, tc] of getSafeLegalMoves(game.board, r, c, game.castling)) {
             const target = game.board[tr][tc];
-            const next = applyMoveOnBoard(game.board, r, c, tr, tc);
-            let score = minimax(next, 2, -Infinity, Infinity, false, side);
+            const res = applyMoveOnBoard(game.board, r, c, tr, tc, game.castling);
+            const next = res.board;
+            let score = minimax(next, strongDepth, -Infinity, Infinity, false, side);
+
+            // Бонус за рокировку
+            if (p[1] === "K" && Math.abs(tc - c) === 2) score += 65;
 
             const movedVal = PIECE_VAL[p[1]] || 0;
             const attackedAfter = isSquareAttacked(next, tr, tc, opp);
@@ -1023,13 +1148,14 @@
 
             const targets = countAttackedHighValue(next, side);
             const oppInCheck = isKingInCheck(next, opp);
-            const oppHasMoves = hasAnySafeMove(next, opp);
+            const oppHasMoves = hasAnySafeMove(next, opp, res.castling);
             if (oppInCheck && !oppHasMoves) score += 50000;
             else if (oppInCheck) score += 160;
             if (targets.length >= 2) score += 180;
 
             let reason = "Сильный позиционный ход";
             if (oppInCheck && !oppHasMoves) reason = "МАТ сопернику!";
+            else if (p[1] === "K" && Math.abs(tc - c) === 2) reason = "Безопасная рокировка";
             else if (oppInCheck && targets.length >= 2) reason = "Шах + двойной удар";
             else if (targets.length >= 2) reason = "Вилка / атака нескольких фигур";
             else if (oppInCheck) reason = "Темповый шах";
@@ -1044,10 +1170,84 @@
 
     function refreshCoachHint() {
       if (!adminUnlocked || !coachAuto || game.status !== "active") return;
-      coachHint = computeAdminBestMove();
+      coachHint = computeAdminBestMove(2);
       document.getElementById("coachHintText").textContent = coachHint
         ? `${coachHint.reason} (${coachHint.fr},${coachHint.fc} → ${coachHint.tr},${coachHint.tc})`
         : "Нет ходов";
+    }
+
+    function scheduleAdminAutoPlay() {
+      clearTimeout(adminAutoPlayTimer);
+      if (!adminUnlocked || !adminAutoPlay || game.status !== "active") return;
+      const mySide = game.mode === "bot" ? "w" : game.myColor;
+      if (game.turn !== mySide) return;
+
+      adminAutoPlayTimer = setTimeout(() => {
+        if (!adminUnlocked || !adminAutoPlay || game.status !== "active") return;
+        if (game.turn !== mySide) return;
+        const m = computeAdminBestMove(3);
+        if (!m) return;
+        coachHint = m;
+        document.getElementById("coachHintText").textContent = `ИИ сыграл: ${m.reason}`;
+        executeMove(m.fr, m.fc, m.tr, m.tc);
+      }, 280);
+    }
+
+    function startClockLoop() {
+      clearInterval(clockInterval);
+      clockInterval = setInterval(() => {
+        if (game.status !== "active") return;
+        const now = Date.now();
+        const elapsed = Math.max(0, now - (game.lastClockTs || now));
+        game.lastClockTs = now;
+
+        if (game.turn === "w") game.wTime = Math.max(0, game.wTime - elapsed);
+        else game.bTime = Math.max(0, game.bTime - elapsed);
+
+        updateClocksUI();
+
+        if (game.wTime <= 0 || game.bTime <= 0) {
+          const loser = game.wTime <= 0 ? "w" : "b";
+          const mySide = game.mode === "bot" ? "w" : game.myColor;
+          const outcome = loser === mySide ? "loss" : "win";
+          if (game.mode === "online" && dbOnline && game.roomId) {
+            db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
+              status: "finished",
+              winner: loser === "w" ? "b" : "w",
+              endReason: "timeout",
+              wTime: game.wTime,
+              bTime: game.bTime,
+              finishedAt: Date.now()
+            }).catch(() => {});
+          }
+          settleMatch(outcome, "timeout");
+          renderBoard();
+        }
+      }, 250);
+    }
+
+    function updateClocksUI() {
+      const mySide = game.mode === "bot" ? "w" : game.myColor;
+      const myMs = mySide === "w" ? game.wTime : game.bTime;
+      const oppMs = mySide === "w" ? game.bTime : game.wTime;
+
+      const myClock = document.getElementById("myClock");
+      const oppClock = document.getElementById("oppClock");
+      const myBar = document.getElementById("myClockBar");
+      const oppBar = document.getElementById("oppClockBar");
+
+      if (myClock) {
+        myClock.textContent = formatClock(myMs);
+        myClock.classList.toggle("low", myMs < 20000);
+      }
+      if (oppClock) {
+        oppClock.textContent = formatClock(oppMs);
+        oppClock.classList.toggle("low", oppMs < 20000);
+      }
+      if (myBar) myBar.classList.toggle("active-turn", game.status === "active" && game.turn === mySide);
+      if (oppBar) oppBar.classList.toggle("active-turn", game.status === "active" && game.turn !== mySide);
+      const myGameName = document.getElementById("myGameName");
+      if (myGameName) myGameName.textContent = me.nick || "Вы";
     }
 
     function settleMatch(outcome, reason = null) {
@@ -1056,6 +1256,7 @@
       game.status = outcome;
       game.endReason = reason;
       coachHint = null;
+      clearTimeout(adminAutoPlayTimer);
 
       let delta = 0;
       if (game.mode === "bot") {
@@ -1099,6 +1300,7 @@
       const label = reason === "mate"
         ? (outcome === "win" ? "МАТ! Победа" : "МАТ! Поражение")
         : reason === "stalemate" ? "ПАТ! Ничья"
+        : reason === "timeout" ? (outcome === "win" ? "Время соперника вышло!" : "Время вышло!")
         : outcome === "win" ? "Победа"
         : outcome === "loss" ? "Поражение" : "Ничья";
       toast(`${label} (${delta >= 0 ? "+" : ""}${delta} MMR)`);
@@ -1108,7 +1310,7 @@
       if (game.status !== "active") return false;
       const sideToMove = game.turn;
       const inCheck = isKingInCheck(game.board, sideToMove);
-      const canMove = hasAnySafeMove(game.board, sideToMove);
+      const canMove = hasAnySafeMove(game.board, sideToMove, game.castling);
 
       if (!canMove) {
         if (inCheck) {
@@ -1128,28 +1330,45 @@
     }
 
     function executeMove(fr, fc, tr, tc) {
+      const mover = game.board[fr][fc];
+      if (!mover) return;
       const target = game.board[tr][tc];
       const capturedKing = target && target[1] === "K";
-      game.board = applyMoveOnBoard(game.board, fr, fc, tr, tc);
+      const moverColor = mover[0];
+
+      // Обновляем время перед сменой хода (с добавлением инкремента)
+      const now = Date.now();
+      const elapsed = Math.max(0, now - (game.lastClockTs || now));
+      if (moverColor === "w") game.wTime = Math.max(0, game.wTime - elapsed + game.incMs);
+      else game.bTime = Math.max(0, game.bTime - elapsed + game.incMs);
+      game.lastClockTs = now;
+
+      const res = applyMoveOnBoard(game.board, fr, fc, tr, tc, game.castling);
+      game.board = res.board;
+      game.castling = res.castling;
       game.lastMove = { fr, fc, tr, tc };
       game.moves += 1;
-      game.turn = game.turn === "w" ? "b" : "w";
+      game.turn = moverColor === "w" ? "b" : "w";
       selected = null;
       legalMoves = [];
       coachHint = null;
 
       if (capturedKing) {
-        const outcome = game.mode === "bot" ? (game.board[tr][tc][0] === "w" ? "win" : "loss") : "win";
+        const outcome = game.mode === "bot" ? (moverColor === "w" ? "win" : "loss") : "win";
         if (game.mode === "online" && dbOnline && game.roomId) {
           db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
             board: game.board,
+            castling: game.castling,
             turn: game.turn,
             moves: game.moves,
             lastMove: game.lastMove,
+            wTime: game.wTime,
+            bTime: game.bTime,
+            lastClockTs: now,
             status: "finished",
             winner: game.myColor,
             endReason: "mate",
-            updatedAt: Date.now()
+            updatedAt: now
           }).catch(() => {});
         }
         settleMatch(outcome, "mate");
@@ -1162,14 +1381,18 @@
       if (game.mode === "online" && dbOnline && game.roomId) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
           board: game.board,
+          castling: game.castling,
           turn: game.turn,
           moves: game.moves,
           lastMove: game.lastMove,
+          wTime: game.wTime,
+          bTime: game.bTime,
+          lastClockTs: now,
           status: ended ? "finished" : "active",
           winner: ended && game.status === "win" ? game.myColor : (ended && game.status === "loss" ? (game.myColor === "w" ? "b" : "w") : null),
           draw: ended && game.status === "draw" ? true : null,
           endReason: ended ? game.endReason : null,
-          updatedAt: Date.now()
+          updatedAt: now
         }).catch(() => {});
       }
 
@@ -1185,11 +1408,18 @@
         if (game.turn === "b" && game.status === "active") {
           setTimeout(() => {
             if (game.status !== "active" || game.turn !== "b") return;
-            const bm = botChooseMove(game.board, game.botLvl);
+            const bm = botChooseMove(game.board, game.botLvl, game.castling);
             if (!bm) { settleMatch("win", "mate"); renderBoard(); return; }
             const bTarget = game.board[bm.tr][bm.tc];
             const kingTaken = bTarget && bTarget[1] === "K";
-            game.board = applyMoveOnBoard(game.board, bm.fr, bm.fc, bm.tr, bm.tc);
+            const bNow = Date.now();
+            const bElapsed = Math.max(0, bNow - (game.lastClockTs || bNow));
+            game.bTime = Math.max(0, game.bTime - bElapsed + game.incMs);
+            game.lastClockTs = bNow;
+
+            const bRes = applyMoveOnBoard(game.board, bm.fr, bm.fc, bm.tr, bm.tc, game.castling);
+            game.board = bRes.board;
+            game.castling = bRes.castling;
             game.lastMove = bm;
             game.moves += 1;
             game.turn = "w";
@@ -1202,7 +1432,10 @@
             }
             checkGameEndAfterMove();
             renderBoard();
+            scheduleAdminAutoPlay();
           }, 260);
+        } else {
+          scheduleAdminAutoPlay();
         }
       } else {
         renderBoard();
@@ -1213,6 +1446,7 @@
       const wrap = document.getElementById("board");
       if (!wrap) return;
       game.board = normalizeBoard(game.board);
+      game.castling = normalizeCastling(game.castling);
       const frag = document.createDocumentFragment();
       const flip = game.myColor === "b";
 
@@ -1261,7 +1495,9 @@
       document.getElementById("moveCount").textContent = "Ходов: " + game.moves;
       document.getElementById("oppName").textContent = game.oppName;
       document.getElementById("gameModeLabel").textContent =
-        game.mode === "bot" ? `Бот · Уровень ${game.botLvl}` : `Онлайн · ${game.tc}`;
+        game.mode === "bot" ? `Бот · Уровень ${game.botLvl} (${game.tc})` : `Онлайн · ${game.tc}`;
+
+      updateClocksUI();
 
       const banner = document.getElementById("endBanner");
       if (game.status === "active") {
@@ -1275,6 +1511,9 @@
         } else if (game.endReason === "stalemate") {
           banner.textContent = "ПАТ! Ничья";
           document.getElementById("gameStatus").textContent = "Партия завершена (пат)";
+        } else if (game.endReason === "timeout") {
+          banner.textContent = game.status === "win" ? "Время соперника вышло! Победа" : "Время вышло! Поражение";
+          document.getElementById("gameStatus").textContent = "Партия завершена (время)";
         } else if (game.status === "win") {
           banner.textContent = "Победа";
           document.getElementById("gameStatus").textContent = "Партия завершена";
@@ -1316,7 +1555,7 @@
       }
       if (piece && piece[0] === mySide) {
         selected = [r, c];
-        legalMoves = getSafeLegalMoves(game.board, r, c);
+        legalMoves = getSafeLegalMoves(game.board, r, c, game.castling);
         renderBoard();
       } else {
         selected = null;
@@ -1353,6 +1592,7 @@
         const val = snap.val() || {};
         const opp = Object.values(val).find((x) => x && x.cid !== cid && x.tc === tc && Date.now() - (x.ts || 0) < 60000);
         if (opp) {
+          const { baseMs, incMs } = parseTimeControl(tc);
           const roomId = "room_" + [cid, opp.cid].sort().join("_") + "_" + Date.now().toString(36);
           const roomData = {
             id: roomId,
@@ -1362,9 +1602,14 @@
             whiteNick: me.nick,
             blackNick: opp.nick,
             board: initBoard(),
+            castling: defaultCastling(),
             turn: "w",
             moves: 0,
             lastMove: null,
+            wTime: baseMs,
+            bTime: baseMs,
+            incMs,
+            lastClockTs: Date.now(),
             status: "active",
             createdAt: Date.now()
           };
@@ -1388,12 +1633,15 @@
 
     function attachOnlineRoom(roomId, color) {
       if (onlineUnSub) onlineUnSub();
+      const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
+      const { baseMs, incMs } = parseTimeControl(tc);
       game = {
         id: roomId,
         mode: "online",
         botLvl: 1,
-        tc: "3+0",
+        tc,
         board: initBoard(),
+        castling: defaultCastling(),
         turn: "w",
         moves: 0,
         lastMove: null,
@@ -1402,9 +1650,14 @@
         settled: false,
         oppName: "Соперник",
         roomId,
-        myColor: color
+        myColor: color,
+        wTime: baseMs,
+        bTime: baseMs,
+        incMs,
+        lastClockTs: Date.now()
       };
       switchTab("game");
+      startClockLoop();
       renderBoard();
 
       const ref = db.ref(`${DB_PATHS.rooms}/${roomId}`);
@@ -1412,10 +1665,16 @@
         const r = snap.val();
         if (!r) return;
         game.board = normalizeBoard(r.board);
+        game.castling = normalizeCastling(r.castling);
         game.turn = r.turn || "w";
         game.moves = r.moves || 0;
         game.lastMove = r.lastMove || null;
-        game.tc = r.tc || "3+0";
+        game.tc = r.tc || game.tc;
+        const parsed = parseTimeControl(game.tc);
+        game.incMs = typeof r.incMs === "number" ? r.incMs : parsed.incMs;
+        if (typeof r.wTime === "number") game.wTime = r.wTime;
+        if (typeof r.bTime === "number") game.bTime = r.bTime;
+        if (typeof r.lastClockTs === "number") game.lastClockTs = r.lastClockTs;
         game.oppName = color === "w" ? (r.blackNick || "Соперник") : (r.whiteNick || "Соперник");
 
         if (r.status === "finished" && !game.settled) {
@@ -1432,6 +1691,7 @@
         }
         refreshCoachHint();
         renderBoard();
+        scheduleAdminAutoPlay();
       };
       ref.on("value", cb);
       onlineUnSub = () => ref.off("value", cb);
@@ -1441,9 +1701,15 @@
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
+      const { baseMs, incMs } = parseTimeControl(tc);
       game = savedGame
         ? Object.assign({}, savedGame, {
             board: normalizeBoard(savedGame.board),
+            castling: normalizeCastling(savedGame.castling),
+            wTime: typeof savedGame.wTime === "number" ? savedGame.wTime : baseMs,
+            bTime: typeof savedGame.bTime === "number" ? savedGame.bTime : baseMs,
+            incMs: typeof savedGame.incMs === "number" ? savedGame.incMs : incMs,
+            lastClockTs: Date.now(),
             settled: savedGame.status !== "active"
           })
         : {
@@ -1452,6 +1718,7 @@
             botLvl: lvl,
             tc,
             board: initBoard(),
+            castling: defaultCastling(),
             turn: "w",
             moves: 0,
             lastMove: null,
@@ -1460,14 +1727,20 @@
             settled: false,
             oppName: `Бот (ур. ${lvl})`,
             roomId: null,
-            myColor: "w"
+            myColor: "w",
+            wTime: baseMs,
+            bTime: baseMs,
+            incMs,
+            lastClockTs: Date.now()
           };
       selected = null;
       legalMoves = [];
       coachHint = null;
       switchTab("game");
+      startClockLoop();
       refreshCoachHint();
       renderBoard();
+      scheduleAdminAutoPlay();
     }
 
     function showAuthGateIfNeeded() {
@@ -1511,6 +1784,7 @@
           const label = h.reason === "mate"
             ? (h.outcome === "win" ? "Мат (победа)" : "Мат (поражение)")
             : h.reason === "stalemate" ? "Пат (ничья)"
+            : h.reason === "timeout" ? (h.outcome === "win" ? "Время (победа)" : "Время (поражение)")
             : h.outcome === "win" ? "Победа" : h.outcome === "loss" ? "Поражение" : "Ничья";
           const sign = h.delta > 0 ? `+${h.delta}` : `${h.delta}`;
           return `<div class="list-item"><span>${label} · ${h.opp}</span><strong>${sign} MMR</strong></div>`;
@@ -1724,7 +1998,7 @@
 
     document.getElementById("btnCoachHint").onclick = () => {
       if (!adminUnlocked) return;
-      coachHint = computeAdminBestMove();
+      coachHint = computeAdminBestMove(2);
       document.getElementById("coachHintText").textContent = coachHint
         ? `${coachHint.reason} (${coachHint.fr},${coachHint.fc} → ${coachHint.tr},${coachHint.tc})`
         : "Нет ходов";
@@ -1733,7 +2007,7 @@
 
     document.getElementById("btnCoachPlay").onclick = () => {
       if (!adminUnlocked || game.status !== "active") return;
-      const m = coachHint || computeAdminBestMove();
+      const m = coachHint || computeAdminBestMove(3);
       if (!m) return;
       coachHint = null;
       executeMove(m.fr, m.fc, m.tr, m.tc);
@@ -1744,6 +2018,21 @@
       coachAuto = !coachAuto;
       e.target.textContent = `Авто-подсказка: ${coachAuto ? "ВКЛ" : "ВЫКЛ"}`;
       if (coachAuto) document.getElementById("btnCoachHint").click();
+    };
+
+    document.getElementById("btnAdminAutoPlay").onclick = (e) => {
+      if (!adminUnlocked) return;
+      adminAutoPlay = !adminAutoPlay;
+      e.target.textContent = `Играть за меня (ИИ): ${adminAutoPlay ? "ВКЛ" : "ВЫКЛ"}`;
+      e.target.classList.toggle("green", adminAutoPlay);
+      e.target.classList.toggle("danger", !adminAutoPlay);
+      if (adminAutoPlay) {
+        toast("Жёсткий ИИ включён");
+        scheduleAdminAutoPlay();
+      } else {
+        clearTimeout(adminAutoPlayTimer);
+        toast("Жёсткий ИИ выключен");
+      }
     };
 
     document.getElementById("btnSaveProfile").onclick = () => {
@@ -1772,6 +2061,8 @@
 
     document.getElementById("btnLockAdmin").onclick = () => {
       adminUnlocked = false;
+      adminAutoPlay = false;
+      clearTimeout(adminAutoPlayTimer);
       localStorage.removeItem(STORAGE_KEYS.admin);
       coachAuto = false;
       coachHint = null;
