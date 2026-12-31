@@ -92,7 +92,6 @@
     }
     .bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), #22d3ee); width: 0%; transition: width 0.25s; }
 
-    /* Эффект нажатия для кнопок и чипов */
     .btn, .chip, nav.bottom button {
       transition: transform 0.09s ease, filter 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
     }
@@ -574,7 +573,6 @@
       { name: "GM", min: 4750, max: 5800 }
     ];
 
-    // Визуальный эффект нажатия + лёгкий виброотклик
     document.addEventListener("pointerdown", (e) => {
       const target = e.target.closest(".btn, .chip, nav.bottom button");
       if (!target || target.disabled) return;
@@ -1023,6 +1021,7 @@
       const baseLabel = reason === "mate" ? (outcome === "win" ? "МАТ! Победа" : "МАТ! Поражение")
         : reason === "stalemate" ? "ПАТ! Ничья"
         : reason === "timeout" ? (outcome === "win" ? "Время соперника вышло! Победа" : "Время вышло! Поражение")
+        : reason === "resign" ? (outcome === "win" ? "Соперник сдался! Победа" : "Вы сдались")
         : outcome === "win" ? "Победа" : outcome === "loss" ? "Поражение" : "Ничья";
       toast(`${isEpic ? `ЭПИЧНАЯ ПОБЕДА (${epicReason})! ` : ""}${baseLabel} (${delta >= 0 ? "+" : ""}${delta} MMR)`);
     }
@@ -1138,7 +1137,7 @@
       turnBadge.textContent = sideInCheck ? (game.turn === "w" ? "ШАХ белым!" : "ШАХ чёрным!") : (game.turn === "w" ? "Ход белых" : "Ход чёрных");
       turnBadge.className = sideInCheck ? "pill alert" : "pill";
       document.getElementById("moveCount").textContent = "Ходов: " + game.moves;
-      document.getElementById("gameModeLabel").textContent = game.mode === "bot" ? `Бот · Уровень ${game.botLvl} (${game.tc})` : `Онлайн · ${game.tc}`;
+      document.getElementById("gameModeLabel").textContent = game.mode === "bot" ? `Бот · Уровень ${game.botLvl} (${game.tc})` : `Онлайн · ${game.tc} · Вы: ${game.myColor === "w" ? "белые" : "чёрные"}`;
       updateClocksUI();
 
       const drawBox = document.getElementById("drawOfferBox"), drawRespond = document.getElementById("drawRespondBtns");
@@ -1162,6 +1161,7 @@
         banner.textContent = game.endReason === "mate" ? (game.status === "win" ? "МАТ! Вы победили" : "МАТ! Вы проиграли")
           : game.endReason === "stalemate" ? "ПАТ! Ничья"
           : game.endReason === "timeout" ? (game.status === "win" ? "Время соперника вышло! Победа" : "Время вышло! Поражение")
+          : game.endReason === "resign" ? (game.status === "win" ? "Соперник сдался! Победа" : "Вы сдались")
           : game.status === "win" ? "Победа" : game.status === "loss" ? "Поражение" : game.status === "draw" ? "Ничья" : "Партия отменена";
         document.getElementById("gameStatus").textContent = "Партия завершена";
       }
@@ -1221,17 +1221,26 @@
           const val = snap.val() || {};
           const opp = Object.values(val).find((x) => x && x.cid !== cid && x.tc === tc && Date.now() - (x.ts || 0) < 60000);
           if (!opp || String(cid) > String(opp.cid)) return;
+
+          const myColor = Math.random() < 0.5 ? "w" : "b";
+          const oppColor = myColor === "w" ? "b" : "w";
+          const whitePlayer = myColor === "w" ? { cid, nick: me.nick, mmr: me.mmr } : opp;
+          const blackPlayer = myColor === "b" ? { cid, nick: me.nick, mmr: me.mmr } : opp;
+
           const { baseMs, incMs } = parseTimeControl(tc);
           const roomId = "room_" + [cid, opp.cid].sort().join("_") + "_" + Date.now().toString(36);
           const roomData = {
-            id: roomId, tc, white: cid, black: opp.cid, whiteNick: me.nick, blackNick: opp.nick,
-            whiteMmr: me.mmr, blackMmr: opp.mmr ?? 0, board: initBoard(), castling: defaultCastling(),
+            id: roomId, tc,
+            white: whitePlayer.cid, black: blackPlayer.cid,
+            whiteNick: whitePlayer.nick, blackNick: blackPlayer.nick,
+            whiteMmr: whitePlayer.mmr ?? 0, blackMmr: blackPlayer.mmr ?? 0,
+            board: initBoard(), castling: defaultCastling(),
             turn: "w", moves: 0, lastMove: null, wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(),
             drawOffer: null, status: "active", createdAt: Date.now()
           };
           db.ref(`${DB_PATHS.rooms}/${roomId}`).set(roomData).then(() => Promise.all([
-            db.ref(`${DB_PATHS.matches}/${cid}`).set({ roomId, color: "w", tc, ts: Date.now() }),
-            db.ref(`${DB_PATHS.matches}/${opp.cid}`).set({ roomId, color: "b", tc, ts: Date.now() }),
+            db.ref(`${DB_PATHS.matches}/${cid}`).set({ roomId, color: myColor, tc, ts: Date.now() }),
+            db.ref(`${DB_PATHS.matches}/${opp.cid}`).set({ roomId, color: oppColor, tc, ts: Date.now() }),
             db.ref(`${DB_PATHS.queue}/${cid}`).remove().catch(() => {}),
             db.ref(`${DB_PATHS.queue}/${opp.cid}`).remove().catch(() => {})
           ])).catch((err) => { lastNetError = err?.code || err?.message || "err"; toast("Ошибка создания комнаты: " + lastNetError); });
@@ -1265,10 +1274,14 @@
       const cb = (snap) => {
         const r = snap.val(); game.roomReady = true;
         if (!r) { lastNetError = "room_missing"; toast("Комната не найдена в базе"); renderBoard(); return; }
+
+        const resolvedColor = r.white === cid ? "w" : (r.black === cid ? "b" : color);
+        game.myColor = resolvedColor;
+
         const prevMoves = game.moves;
         const incomingOffer = r.drawOffer || null;
 
-        if (prevDrawOffer === game.myColor && !incomingOffer && r.status === "active") {
+        if (prevDrawOffer === resolvedColor && !incomingOffer && r.status === "active") {
           toast("Соперник отклонил ничью");
         }
         prevDrawOffer = incomingOffer;
@@ -1282,13 +1295,13 @@
         if (typeof r.wTime === "number") game.wTime = r.wTime;
         if (typeof r.bTime === "number") game.bTime = r.bTime;
         if (typeof r.lastClockTs === "number") game.lastClockTs = r.lastClockTs;
-        game.oppName = color === "w" ? (r.blackNick || "Соперник") : (r.whiteNick || "Соперник");
-        game.oppMmr = color === "w" ? r.blackMmr : r.whiteMmr;
+        game.oppName = resolvedColor === "w" ? (r.blackNick || "Соперник") : (r.whiteNick || "Соперник");
+        game.oppMmr = resolvedColor === "w" ? r.blackMmr : r.whiteMmr;
 
         if (r.status === "finished" && !game.settled && game.settledRoomId !== roomId) {
-          if (r.winner) settleMatch(r.winner === color ? "win" : "loss", r.endReason || "mate");
+          if (r.resignedBy) settleMatch(r.resignedBy === resolvedColor ? "loss" : "win", "resign");
+          else if (r.winner) settleMatch(r.winner === resolvedColor ? "win" : "loss", r.endReason || "mate");
           else if (r.draw) settleMatch("draw", r.endReason || "draw");
-          else if (r.resignedBy) settleMatch(r.resignedBy === color ? "loss" : "win", "resign");
           else { game.status = "aborted"; game.settled = true; game.settledRoomId = roomId; clearActiveSaves(); }
         } else if (r.status === "active") { game.status = "active"; game.settled = false; }
         persistLocalSave(); refreshCoachHint(); renderBoard(); scheduleAdminAutoPlay();
@@ -1337,7 +1350,7 @@
       const histEl = document.getElementById("histMini");
       if (!me.history.length) histEl.textContent = "Пока нет завершённых матчей";
       else histEl.innerHTML = me.history.slice(0, 5).map((h) => {
-        const label = h.reason === "mate" ? (h.outcome === "win" ? "Мат (победа)" : "Мат (поражение)") : h.reason === "stalemate" ? "Пат (ничья)" : h.reason === "timeout" ? (h.outcome === "win" ? "Время (победа)" : "Время (поражение)") : h.outcome === "win" ? "Победа" : h.outcome === "loss" ? "Поражение" : "Ничья";
+        const label = h.reason === "mate" ? (h.outcome === "win" ? "Мат (победа)" : "Мат (поражение)") : h.reason === "stalemate" ? "Пат (ничья)" : h.reason === "timeout" ? (h.outcome === "win" ? "Время (победа)" : "Время (поражение)") : h.reason === "resign" ? (h.outcome === "win" ? "Сдача (победа)" : "Сдача") : h.outcome === "win" ? "Победа" : h.outcome === "loss" ? "Поражение" : "Ничья";
         return `<div class="list-item"><span>${label}${h.epic ? " · ЭПИК" : ""} · ${h.opp}</span><strong>${h.delta > 0 ? "+" : ""}${h.delta} MMR</strong></div>`;
       }).join("");
       const accKey = localStorage.getItem(STORAGE_KEYS.accKey);
@@ -1441,7 +1454,10 @@
     document.getElementById("btnResign").onclick = () => {
       if (game.status !== "active") return;
       if (game.mode === "online" && game.roomId) {
-        db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ status: "finished", resignedBy: game.myColor, finishedAt: Date.now() }).catch(() => {});
+        const winner = game.myColor === "w" ? "b" : "w";
+        db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
+          status: "finished", resignedBy: game.myColor, winner, endReason: "resign", drawOffer: null, finishedAt: Date.now()
+        }).catch((err) => { lastNetError = err?.code || err?.message || "err"; updateDebugBar(); });
       }
       settleMatch("loss", "resign"); renderBoard();
     };
