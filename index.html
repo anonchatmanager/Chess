@@ -624,7 +624,7 @@
       el.textContent = msg;
       el.classList.remove("hidden");
       clearTimeout(toast._t);
-      toast._t = setTimeout(() => el.classList.add("hidden"), 2800);
+      toast._t = setTimeout(() => el.classList.add("hidden"), 3200);
     }
 
     function normNick(nick) {
@@ -1180,8 +1180,8 @@
       }
     }
 
-    function isEpicOnlineWin() {
-      if (game.mode !== "online") return false;
+    function getEpicReason() {
+      if (game.mode !== "online") return null;
       const val = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
       let myMat = 0, oppMat = 0;
       const mySide = game.myColor;
@@ -1194,10 +1194,11 @@
           else oppMat += v;
         }
       }
-      const fastMate = game.endReason === "mate" && game.moves <= 25;
-      const crushing = game.endReason === "mate" && (myMat - oppMat) >= 8;
-      const upset = typeof game.oppMmr === "number" && game.oppMmr > me.mmr;
-      return fastMate || crushing || upset;
+      if (game.endReason === "mate" && game.moves <= 30) return "быстрый мат";
+      if ((myMat - oppMat) >= 7) return "разгром по материалу";
+      if (typeof game.oppMmr === "number" && game.oppMmr >= me.mmr) return "победа над сильным MMR";
+      if (game.endReason === "resign" && (myMat - oppMat) >= 4) return "сдача при перевесе";
+      return null;
     }
 
     function settleMatch(outcome, reason = null) {
@@ -1213,7 +1214,7 @@
       clearTimeout(botMoveTimer);
 
       let delta = 0;
-      let isEpic = false;
+      let epicReason = null;
 
       if (game.mode === "bot") {
         const rewards = { 1: 5, 2: 10, 3: 15 };
@@ -1221,12 +1222,13 @@
         if (outcome === "loss") delta = -Math.max(2, Math.floor((rewards[game.botLvl] || 5) / 2));
       } else {
         if (outcome === "win") {
-          isEpic = isEpicOnlineWin();
-          delta = isEpic ? 100 : 50;
+          epicReason = getEpicReason();
+          delta = epicReason ? 100 : 50;
         }
         if (outcome === "loss") delta = -10;
       }
 
+      const isEpic = Boolean(epicReason);
       me.mmr = Math.max(0, me.mmr + delta);
       if (outcome === "win") me.wins += 1;
       if (outcome === "loss") me.losses += 1;
@@ -1243,7 +1245,7 @@
         : reason === "stalemate" ? "ПАТ! Ничья"
         : reason === "timeout" ? (outcome === "win" ? "Время соперника вышло! Победа" : "Время вышло! Поражение")
         : outcome === "win" ? "Победа" : outcome === "loss" ? "Поражение" : "Ничья";
-      const label = isEpic ? `ЭПИЧНАЯ ПОБЕДА! ${baseLabel}` : baseLabel;
+      const label = isEpic ? `ЭПИЧНАЯ ПОБЕДА (${epicReason})! ${baseLabel}` : baseLabel;
       toast(`${label} (${delta >= 0 ? "+" : ""}${delta} MMR)`);
     }
 
@@ -1462,9 +1464,22 @@
     }
 
     function onSquareClick(r, c) {
-      if (game.status !== "active") return;
+      if (game.status !== "active") {
+        toast("Партия уже завершена");
+        return;
+      }
       if (game.mode === "bot" && game.turn !== "w") return;
-      if (game.mode === "online" && (!game.roomReady || game.turn !== game.myColor)) { toast("Сейчас ход соперника"); return; }
+
+      if (game.mode === "online") {
+        if (!game.roomId) {
+          toast("Нет ID комнаты");
+          return;
+        }
+        if (game.turn !== game.myColor) {
+          toast(`Ход ${game.turn === "w" ? "белых" : "чёрных"}, ваш цвет: ${game.myColor === "w" ? "белые" : "чёрные"}`);
+          return;
+        }
+      }
 
       const piece = game.board[r][c];
       const mySide = game.mode === "bot" ? "w" : game.myColor;
@@ -1554,9 +1569,13 @@
       const ref = db.ref(`${DB_PATHS.rooms}/${roomId}`);
       const cb = (snap) => {
         const r = snap.val();
-        if (!r) return;
-        const prevMoves = game.moves;
         game.roomReady = true;
+        if (!r) {
+          toast("Комната не найдена в базе");
+          renderBoard();
+          return;
+        }
+        const prevMoves = game.moves;
         game.board = normalizeBoard(r.board);
         game.castling = normalizeCastling(r.castling);
         game.turn = r.turn === "b" ? "b" : "w";
