@@ -142,6 +142,23 @@
       background: linear-gradient(160deg, #252e42, #111622);
       border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 18px 34px rgba(0, 0, 0, 0.55); position: relative;
     }
+    .check-flash {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0.7);
+      z-index: 35; pointer-events: none; padding: 10px 22px; border-radius: 999px;
+      background: rgba(225, 29, 72, 0.94); color: #fff; font-weight: 900; font-size: 22px;
+      letter-spacing: 2px; border: 2px solid #fecdd3; box-shadow: 0 0 34px rgba(244, 63, 94, 0.85);
+      opacity: 0;
+    }
+    .check-flash.show {
+      animation: checkBurst 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes checkBurst {
+      0% { transform: translate(-50%, -50%) scale(0.5); opacity: 0; }
+      20% { transform: translate(-50%, -50%) scale(1.14); opacity: 1; }
+      75% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+      100% { transform: translate(-50%, -58%) scale(0.92); opacity: 0; }
+    }
+
     .board-wrap {
       width: 100%; aspect-ratio: 1 / 1; display: grid;
       grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr));
@@ -160,8 +177,12 @@
     .sq.last { background: var(--last-sq) !important; }
     .sq.pawn-atk { box-shadow: inset 0 0 0 3px rgba(251, 146, 60, 0.85), inset 0 0 0 999px rgba(251, 146, 60, 0.22); }
     .sq.in-check {
-      background: radial-gradient(circle, rgba(244, 63, 94, 0.96) 0%, rgba(190, 18, 60, 0.88) 68%, rgba(136, 19, 55, 0.92) 100%) !important;
-      box-shadow: inset 0 0 0 3px #fecdd3;
+      background: radial-gradient(circle, rgba(244, 63, 94, 0.98) 0%, rgba(190, 18, 60, 0.9) 65%, rgba(136, 19, 55, 0.95) 100%) !important;
+      animation: kingCheckPulse 0.9s ease-in-out infinite alternate;
+    }
+    @keyframes kingCheckPulse {
+      0% { box-shadow: inset 0 0 0 3px #fecdd3, 0 0 0 0 rgba(244,63,94,0.8); }
+      100% { box-shadow: inset 0 0 0 5px #fff, 0 0 18px rgba(244,63,94,0.95); }
     }
     .sq.hint-from { box-shadow: inset 0 0 0 4px #22c55e; }
     .sq.hint-to { box-shadow: inset 0 0 0 4px #f59e0b; background: rgba(245, 158, 11, 0.35) !important; }
@@ -216,7 +237,7 @@
     .move-flyer svg { width: 94%; height: 94%; }
     .move-flyer.flipped svg { transform: rotate(180deg); }
 
-    /* Пины 💬 */
+    /* Пины 💬 с прыжком (105) и без префиксов */
     .pin-popover {
       position: fixed; z-index: 90; bottom: 88px; left: 50%; transform: translateX(-50%);
       background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
@@ -224,23 +245,29 @@
     }
     .pin-btn {
       border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-      border-radius: 12px; padding: 8px 13px; font-size: 15px; font-weight: 800; cursor: pointer;
+      border-radius: 12px; padding: 8px 14px; font-size: 16px; font-weight: 800; cursor: pointer;
+      transition: transform 0.14s ease;
     }
-    .pin-btn:active { transform: scale(0.94); }
+    .pin-btn.jump { animation: pinBtnJump 0.34s cubic-bezier(0.2, 1.6, 0.4, 1); }
+    @keyframes pinBtnJump {
+      0% { transform: translateY(0) scale(1); }
+      45% { transform: translateY(-12px) scale(1.28); }
+      100% { transform: translateY(0) scale(1); }
+    }
     .pin-float {
-      position: fixed; z-index: 130; pointer-events: none; font-size: 28px; font-weight: 900;
-      padding: 6px 14px; border-radius: 999px; background: rgba(19, 25, 38, 0.92);
-      border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 10px 26px rgba(0,0,0,0.45);
-      animation: pinFly 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      position: fixed; z-index: 130; pointer-events: none; font-size: 36px; font-weight: 900;
+      padding: 8px 18px; border-radius: 999px; background: rgba(19, 25, 38, 0.9);
+      border: 2px solid rgba(255,255,255,0.28); box-shadow: 0 14px 32px rgba(0,0,0,0.55);
+      animation: pinFlyBounce 1.55s cubic-bezier(0.18, 1.35, 0.32, 1) forwards;
     }
-    @keyframes pinFly {
-      0% { transform: translate(-50%, 16px) scale(0.6); opacity: 0; }
-      20% { transform: translate(-50%, -8px) scale(1.15); opacity: 1; }
-      80% { transform: translate(-50%, -68px) scale(1); opacity: 1; }
-      100% { transform: translate(-50%, -104px) scale(0.92); opacity: 0; }
+    @keyframes pinFlyBounce {
+      0% { transform: translate(-50%, 28px) scale(0.45) rotate(-12deg); opacity: 0; }
+      18% { transform: translate(-50%, -18px) scale(1.32) rotate(8deg); opacity: 1; }
+      38% { transform: translate(-50%, -6px) scale(0.95) rotate(-5deg); opacity: 1; }
+      72% { transform: translate(-50%, -74px) scale(1.08) rotate(4deg); opacity: 1; }
+      100% { transform: translate(-50%, -126px) scale(0.75) rotate(-8deg); opacity: 0; }
     }
 
-    /* Конфетти */
     .confetti-piece {
       position: fixed; top: -18px; z-index: 140; pointer-events: none; width: 10px; height: 16px; border-radius: 3px;
       animation: confettiFall var(--dur, 2.2s) linear forwards;
@@ -248,6 +275,12 @@
     @keyframes confettiFall {
       0% { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 1; }
       100% { transform: translate3d(var(--dx, 40px), 105dvh, 0) rotate(720deg); opacity: 0; }
+    }
+
+    .comeback-badge {
+      display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px;
+      background: rgba(34, 197, 94, 0.22); border: 1px solid rgba(34, 197, 94, 0.55);
+      color: #86efac; font-size: 12px; font-weight: 800;
     }
 
     .list-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; gap: 8px; }
@@ -312,8 +345,8 @@
   <div id="dragGhost" class="drag-ghost hidden"></div>
 
   <div id="pinPopover" class="pin-popover hidden">
-    <button class="pin-btn" data-pin="👍">👍 Лайк</button>
-    <button class="pin-btn" data-pin="👎">👎 Диз</button>
+    <button class="pin-btn" data-pin="👍">👍</button>
+    <button class="pin-btn" data-pin="👎">👎</button>
     <button class="pin-btn" data-pin="gg">gg</button>
   </div>
 
@@ -427,6 +460,7 @@
           </div>
         </div>
         <div class="board-stage">
+          <div id="checkFlash" class="check-flash">ШАХ!</div>
           <div id="board" class="board-wrap"></div>
         </div>
         <div id="myClockBar" class="clock-bar bottom">
@@ -559,9 +593,9 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script>
-    const BUILD_TAG = "v2_20270101_pack_pins_ep_streak";
+    const BUILD_TAG = "v2_20270101_pins_check_comeback";
     const ADMIN_CODE = "1985";
-    const ROOM_TTL_MS = 1000 * 60 * 60 * 4; // 4 часа TTL для зависших комнат
+    const ROOM_TTL_MS = 1000 * 60 * 60 * 4;
 
     const DB_PATHS = {
       presence: "chess_v2_presence",
@@ -611,7 +645,7 @@
 
     let lastNetError = "нет", lastTapInfo = "-", roomSnapCount = 0, tapSeq = 0;
     let lastPinSentTs = 0, lastSeenPinId = null, lastDrawOfferTs = 0, drawOffersCount = 0;
-    let presenceCache = {};
+    let presenceCache = {}, lastCheckTurnKey = "";
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -779,7 +813,7 @@
       id: null, mode: "bot", botLvl: 1, tc: "3+0",
       board: initBoard(), castling: defaultCastling(), epTarget: null,
       turn: "w", moves: 0, lastMove: null, lastBadge: null,
-      status: "active", endReason: null, settled: false,
+      status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
       roomReady: true, oppName: "Бот", oppRank: "Новичок", oppMmr: 200, oppStreak: 0, oppCid: null,
       roomId: null, myColor: "w", wTime: 180000, bTime: 180000, incMs: 0, lastClockTs: Date.now(), drawOffer: null,
       undoStack: []
@@ -859,14 +893,22 @@
       setTimeout(() => flyer.remove(), 260);
     }
 
-    function spawnPinFloat(label, fromMe) {
+    function triggerCheckFlash(byMe) {
+      const el = document.getElementById("checkFlash"); if (!el) return;
+      el.classList.remove("show");
+      void el.offsetWidth;
+      el.classList.add("show");
+      toast(byMe ? "Вы поставили ШАХ!" : "ШАХ вашему королю!");
+    }
+
+    function spawnPinFloat(pin) {
       const el = document.createElement("div");
       el.className = "pin-float";
-      el.textContent = fromMe ? `Вы: ${label}` : `Соперник: ${label}`;
-      el.style.left = "50%";
-      el.style.top = fromMe ? "66%" : "28%";
+      el.textContent = pin;
+      el.style.left = (32 + Math.random() * 36) + "%";
+      el.style.top = "52%";
       document.body.appendChild(el);
-      setTimeout(() => el.remove(), 1500);
+      setTimeout(() => el.remove(), 1600);
     }
 
     function spawnConfetti() {
@@ -940,20 +982,13 @@
       const nextCastling = castling ? Object.assign({}, castling) : null;
       const p = next[fr]?.[fc];
       if (!p) return { board: next, castling: nextCastling, captured: null, nextEp: null };
-      let captured = next[tr][tc];
-      let nextEp = null;
-
+      let captured = next[tr][tc], nextEp = null;
       if (p[1] === "P" && epTarget && epTarget[0] === tr && epTarget[1] === tc && !captured) {
         const capRow = p[0] === "w" ? tr + 1 : tr - 1;
-        captured = next[capRow][tc];
-        next[capRow][tc] = null;
+        captured = next[capRow][tc]; next[capRow][tc] = null;
       }
-
-      next[tr][tc] = p;
-      next[fr][fc] = null;
-
+      next[tr][tc] = p; next[fr][fc] = null;
       if (p[1] === "P" && Math.abs(tr - fr) === 2) nextEp = [(fr + tr) / 2, fc];
-
       if (p[1] === "K" && Math.abs(tc - fc) === 2) {
         if (tc === 6) { next[fr][5] = next[fr][7]; next[fr][7] = null; }
         else if (tc === 2) { next[fr][3] = next[fr][0]; next[fr][0] = null; }
@@ -961,7 +996,6 @@
       const promoType = ["Q", "R", "B", "N"].includes(promoPiece) ? promoPiece : "Q";
       if (p === "wP" && tr === 0) next[tr][tc] = "w" + promoType;
       if (p === "bP" && tr === 7) next[tr][tc] = "b" + promoType;
-
       if (nextCastling) {
         if (p === "wK") { nextCastling.wK = false; nextCastling.wQ = false; }
         if (p === "bK") { nextCastling.bK = false; nextCastling.bQ = false; }
@@ -1014,6 +1048,21 @@
       [12, 20, 28, 36, 36, 28, 20, 12], [10, 18, 25, 32, 32, 25, 18, 10],
       [5, 12, 18, 22, 22, 18, 12, 5], [0, 5, 10, 15, 15, 10, 5, 0]
     ];
+
+    function materialBalance(board, side) {
+      const v = { P: 1, N: 3, B: 3, R: 5, Q: 9 };
+      let bal = 0;
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+        const p = board[r]?.[c]; if (!p || p[1] === "K") continue;
+        bal += p[0] === side ? (v[p[1]] || 0) : -(v[p[1]] || 0);
+      }
+      return bal;
+    }
+
+    function trackMaterialComeback() {
+      const bal = materialBalance(game.board, getMySide());
+      if (bal < game.minMatBalance) game.minMatBalance = bal;
+    }
 
     function evaluateBoard(board, side) {
       let score = 0;
@@ -1170,14 +1219,15 @@
     function settleMatch(outcome, reason = null) {
       if (game.settled) return;
       game.settled = true; game.status = outcome; game.endReason = reason; game.drawOffer = null;
+      game.comeback = outcome === "win" && game.minMatBalance <= -3;
       clearTimeout(adminAutoPlayTimer); clearTimeout(botMoveTimer);
       const delta = getMatchDelta(outcome);
       me.mmr = Math.max(0, me.mmr + delta);
       if (outcome === "win") { me.wins += 1; me.streak += 1; spawnConfetti(); }
       else if (outcome === "loss") { me.losses += 1; me.streak = 0; }
-      me.history.unshift({ opp: game.oppName, outcome, reason, delta, ts: Date.now() });
+      me.history.unshift({ opp: game.oppName, outcome, reason, delta, comeback: game.comeback, ts: Date.now() });
       saveMe(); clearActiveSaves(); renderGameControls();
-      toast(`${outcome === "win" ? "Победа" : outcome === "loss" ? "Поражение" : "Ничья"} (${delta >= 0 ? "+" : ""}${delta} MMR)`);
+      toast(`${outcome === "win" ? "Победа" : outcome === "loss" ? "Поражение" : "Ничья"} (${delta >= 0 ? "+" : ""}${delta} MMR)${game.comeback ? " · КАМБЭК!" : ""}`);
     }
 
     function openPromotionModal(moverColor, fr, fc, tr, tc) {
@@ -1229,6 +1279,7 @@
       game.lastMove = { fr, fc, tr, tc };
       game.lastBadge = classifyMove(prevBoard, game.board, moverColor, res.captured);
       game.moves += 1; game.turn = moverColor === "w" ? "b" : "w"; game.drawOffer = null;
+      trackMaterialComeback();
       selected = null; legalMoves = []; coachHint = null; lastNetError = "нет";
 
       const inCheck = isKingInCheck(game.board, game.turn), canMove = hasAnySafeMove(game.board, game.turn, game.castling, game.epTarget);
@@ -1266,6 +1317,7 @@
           game.board = bRes.board; game.castling = bRes.castling; game.epTarget = bRes.nextEp;
           game.lastMove = bm; game.lastBadge = classifyMove(bPrev, game.board, "b", bRes.captured);
           game.moves += 1; game.turn = "w";
+          trackMaterialComeback();
           document.getElementById("gameStatus").textContent = "Партия идёт";
           const wCheck = isKingInCheck(game.board, "w"), wCanMove = hasAnySafeMove(game.board, "w", game.castling, game.epTarget);
           const wInsuff = isInsufficientMaterial(game.board);
@@ -1294,6 +1346,15 @@
       const mySide = getMySide(), files = "abcdefgh";
       const wKing = findKing(game.board, "w"), bKing = findKing(game.board, "b");
       const wInCheck = isKingInCheck(game.board, "w"), bInCheck = isKingInCheck(game.board, "b");
+
+      if (game.status === "active" && (wInCheck || bInCheck)) {
+        const key = `${game.id}_${game.moves}_${game.turn}`;
+        if (lastCheckTurnKey !== key) {
+          lastCheckTurnKey = key;
+          const checkedSide = wInCheck ? "w" : "b";
+          triggerCheckFlash(checkedSide !== mySide);
+        }
+      }
 
       let pawnAtkSet = new Set();
       if (selected) {
@@ -1343,7 +1404,10 @@
 
       const banner = document.getElementById("endBanner");
       banner.classList.toggle("hidden", game.status === "active");
-      if (game.status !== "active") banner.textContent = game.status === "win" ? "Победа" : game.status === "loss" ? "Поражение" : "Ничья";
+      if (game.status !== "active") {
+        const baseTxt = game.status === "win" ? "Победа" : game.status === "loss" ? "Поражение" : "Ничья";
+        banner.innerHTML = baseTxt + (game.comeback ? `<div><span class="comeback-badge">⚡ КАМБЭК</span></div>` : "");
+      }
       renderGameControls(); updateDebugBar();
     }
 
@@ -1403,17 +1467,19 @@
       boardEl.addEventListener("pointercancel", hideGhost);
     })();
 
-    // Пины 💬
     const pinPopover = document.getElementById("pinPopover");
     document.getElementById("btnPinToggle").onclick = () => pinPopover.classList.toggle("hidden");
     pinPopover.querySelectorAll(".pin-btn").forEach((btn) => {
       btn.onclick = () => {
-        pinPopover.classList.add("hidden");
+        btn.classList.remove("jump");
+        void btn.offsetWidth;
+        btn.classList.add("jump");
+        setTimeout(() => pinPopover.classList.add("hidden"), 220);
         const now = Date.now();
         if (now - lastPinSentTs < 1500) { toast("Не так быстро"); return; }
         lastPinSentTs = now;
         const pin = btn.dataset.pin;
-        spawnPinFloat(pin, true);
+        spawnPinFloat(pin);
         if (game.mode === "online" && game.roomId && db) {
           db.ref(`${DB_PATHS.rooms}/${game.roomId}/lastPin`).set({ id: `${cid}_${now}`, from: game.myColor, pin, ts: now }).catch(() => {});
         }
@@ -1477,12 +1543,12 @@
     function attachOnlineRoom(roomId, color, savedTc = null) {
       if (!db) return;
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
-      clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastDrawOfferTs = 0; drawOffersCount = 0;
+      clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
         id: roomId, mode: "online", botLvl: 1, tc, board: initBoard(), castling: defaultCastling(), epTarget: null,
-        turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false,
+        turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
         roomReady: false, oppName: "Соперник", oppRank: "Новичок", oppMmr: 0, oppStreak: 0, oppCid: null,
         roomId, myColor: color, wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, undoStack: []
       };
@@ -1496,6 +1562,7 @@
         game.board = normalizeBoard(r.board); game.castling = normalizeCastling(r.castling);
         game.epTarget = Array.isArray(r.epTarget) ? r.epTarget : null;
         game.turn = r.turn === "b" ? "b" : "w"; game.moves = Number(r.moves) || 0; game.lastMove = r.lastMove || null;
+        trackMaterialComeback();
         if (r.lastMove && prevBoard) {
           const movedPiece = game.board[r.lastMove.tr]?.[r.lastMove.tc];
           if (movedPiece && movedPiece[0] !== game.myColor) {
@@ -1504,7 +1571,7 @@
           }
         }
         if (r.lastPin && r.lastPin.id && r.lastPin.id !== lastSeenPinId && r.lastPin.from !== game.myColor) {
-          lastSeenPinId = r.lastPin.id; spawnPinFloat(r.lastPin.pin, false);
+          lastSeenPinId = r.lastPin.id; spawnPinFloat(r.lastPin.pin);
         }
         game.drawOffer = r.drawOffer || null;
         if (typeof r.wTime === "number") game.wTime = r.wTime;
@@ -1531,14 +1598,14 @@
 
     function startBotGame(savedGame = null) {
       if (onlineUnSub) onlineUnSub();
-      clearTimeout(botMoveTimer);
+      clearTimeout(botMoveTimer); lastCheckTurnKey = "";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       const meta = BOT_META[lvl] || BOT_META[1];
       game = savedGame ? Object.assign({}, savedGame, { board: normalizeBoard(savedGame.board), castling: normalizeCastling(savedGame.castling), undoStack: Array.isArray(savedGame.undoStack) ? savedGame.undoStack : [], lastClockTs: Date.now(), settled: false }) : {
         id: "bot_" + Date.now(), mode: "bot", botLvl: lvl, tc, board: initBoard(), castling: defaultCastling(), epTarget: null,
-        turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false,
+        turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
         roomReady: true, oppName: meta.name, oppRank: meta.rank, oppMmr: meta.mmr, oppStreak: meta.streak, oppCid: null,
         roomId: null, myColor: "w", wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, undoStack: []
       };
