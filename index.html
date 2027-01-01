@@ -161,7 +161,7 @@
       width: 100%; aspect-ratio: 1 / 1; display: grid;
       grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr));
       border-radius: 10px; overflow: hidden; border: 2px solid rgba(255,255,255,0.16);
-      user-select: none; touch-action: none;
+      user-select: none; touch-action: none; overscroll-behavior: contain;
     }
     .sq {
       width: 100%; height: 100%; min-width: 0; min-height: 0;
@@ -465,7 +465,10 @@
       <div id="spectateViewerCard" class="card hidden">
         <div class="row" style="margin-bottom:8px">
           <div class="muted" id="specRoomTitle">Комната</div>
-          <button class="chip" id="btnLeaveSpectate">Выйти</button>
+          <div class="row" style="gap:6px">
+            <span class="pill" id="specViewersPill">👁 0</span>
+            <button class="chip" id="btnLeaveSpectate">Выйти</button>
+          </div>
         </div>
         <div class="clock-bar">
           <div class="clock-player">
@@ -561,14 +564,22 @@
         <div id="debugBar" class="debug-bar hidden">Оффлайн режим готов</div>
       </div>
 
-      <div class="card">
+      <div class="card" id="gameControlsCard">
         <div class="grid3" id="activeControls">
           <button class="btn secondary" id="btnDraw">Ничья</button>
           <button class="btn secondary" id="btnPinToggle">💬 Пины</button>
           <button class="btn danger" id="btnResign">Сдаться</button>
         </div>
+        <div class="grid2" id="liveExtrasControls" style="margin-top:8px">
+          <button class="btn secondary" id="btnPauseMatch">⏸ Пауза</button>
+          <button class="btn secondary" id="btnStreamMode">🎬 Стрим</button>
+        </div>
         <button class="btn secondary hidden" id="btnUndoBot" style="margin-top:8px">↩ Отменить ход (бот)</button>
-        <button class="btn green hidden" id="btnSkipPost" style="margin-top:8px">В меню</button>
+        <div class="grid2 hidden" id="postControls" style="margin-top:8px">
+          <button class="btn green" id="btnRematch">🔁 Реванш</button>
+          <button class="btn secondary" id="btnPostPinToggle">💬 Кинуть пин</button>
+        </div>
+        <button class="btn secondary hidden" id="btnSkipPost" style="margin-top:8px">В меню</button>
       </div>
 
       <div id="adminCoachBox" class="card hidden">
@@ -665,7 +676,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script>
-    const BUILD_TAG = "v2_20270101_spectate_sms_votes";
+    const BUILD_TAG = "v2_20270101_patch_7_10_15_18_20_36";
     const ADMIN_CODE = "1985";
     const ROOM_TTL_MS = 1000 * 60 * 60 * 4;
 
@@ -718,6 +729,8 @@
     let lastNetError = "нет", lastTapInfo = "-", roomSnapCount = 0, tapSeq = 0;
     let lastPinSentTs = 0, lastSeenPinId = null, lastSeenSmsId = null, lastDrawOfferTs = 0, drawOffersCount = 0;
     let presenceCache = {}, lastCheckTurnKey = "";
+    let isPaused = false, streamMode = false, isBoardDragging = false;
+    let lastSpecSmsTs = 0, lastSpecSmsNorm = "";
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -809,11 +822,22 @@
       db.ref(DB_PATHS.profiles).on("value", (s) => { profilesCache = s.val() || {}; renderLeaderboards(); });
       db.ref(DB_PATHS.rooms).on("value", (s) => {
         roomsCache = s.val() || {};
-        if (!ttlCleanedOnce) { ttlCleanedOnce = true; cleanupExpiredRoomsTTL(); }
+        if (!ttlCleanedOnce) { ttlCleanedOnce = true; cleanupStaleRooms(); cleanupExpiredRoomsTTL(); }
         renderAdminTickets(); updateResumeCard(); renderSpectateRoomsList();
       });
       db.ref(DB_PATHS.bugs).on("value", (s) => { bugsCache = s.val() || {}; renderAdminTickets(); });
       db.ref(DB_PATHS.recovery).on("value", (s) => { recoveryCache = s.val() || {}; renderAdminTickets(); });
+    }
+
+    function cleanupStaleRooms() {
+      if (!db || !roomsCache) return;
+      const now = Date.now(), HOUR = 3600 * 1000;
+      Object.entries(roomsCache).forEach(([id, r]) => {
+        const ts = r?.updatedAt || r?.createdAt || 0;
+        if (ts && now - ts > HOUR && r?.status !== "active") {
+          db.ref(`${DB_PATHS.rooms}/${id}`).remove().catch(() => {});
+        }
+      });
     }
 
     function cleanupExpiredRoomsTTL() {
@@ -886,6 +910,7 @@
       board: initBoard(), castling: defaultCastling(), epTarget: null,
       turn: "w", moves: 0, lastMove: null, lastBadge: null,
       status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
+      paused: false,
       roomReady: true, oppName: "Бот", oppRank: "Новичок", oppMmr: 200, oppStreak: 0, oppCid: null,
       roomId: null, myColor: "w", wTime: 180000, bTime: 180000, incMs: 0, lastClockTs: Date.now(), drawOffer: null,
       undoStack: []
@@ -913,8 +938,8 @@
     function updateDebugBar() {
       const el = document.getElementById("debugBar");
       if (!el) return;
-      el.classList.toggle("hidden", !adminUnlocked);
-      if (!adminUnlocked) return;
+      el.classList.toggle("hidden", streamMode || !adminUnlocked);
+      if (!adminUnlocked || streamMode) return;
       if (game.mode === "bot") {
         el.textContent = `offline-bot | lvl=${game.botLvl} | ep=${game.epTarget ? game.epTarget.join(",") : "-"} | turn=${game.turn} | tap=${lastTapInfo}`;
         return;
@@ -1166,6 +1191,28 @@
       return null;
     }
 
+    const TRAP_BOOK = {
+      "e4,e5,Nf3": { fr: 0, fc: 1, tr: 2, tc: 2, name: "Контратака / развитие" },
+      "d4,d5,c4": { fr: 1, fc: 4, tr: 3, tc: 4, name: "Давление на центр" },
+      "e4,c5": { fr: 0, fc: 6, tr: 2, tc: 5, name: "Сицилианский темп" }
+    };
+
+    function getTrapMove(board, movesCount, lastMove, castling, epTarget) {
+      if (movesCount > 6 || !lastMove) return null;
+      const keyMap = {
+        "6,4->4,4": "e4", "6,3->4,3": "d4", "1,4->3,4": "e5",
+        "1,3->3,3": "d5", "1,2->3,2": "c5", "7,6->5,5": "Nf3", "6,2->4,2": "c4"
+      };
+      const code = keyMap[`${lastMove.fr},${lastMove.fc}->${lastMove.tr},${lastMove.tc}`];
+      if (!code) return null;
+      const entry = Object.entries(TRAP_BOOK).find(([seq]) => seq.endsWith(code));
+      if (!entry) return null;
+      const m = entry[1];
+      const legal = getSafeLegalMoves(board, m.fr, m.fc, castling, epTarget);
+      if (!legal.some(([r, c]) => r === m.tr && c === m.tc)) return null;
+      return { fr: m.fr, fc: m.fc, tr: m.tr, tc: m.tc, score: 120, reason: m.name };
+    }
+
     const adminTT = new Map();
     function boardHash(board, side, castling, epTarget) {
       let s = side + "|";
@@ -1283,6 +1330,10 @@
       return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: `AB-d${depth}` };
     }
     function botChooseMove(board, lvl, castling, epTarget) {
+      if (game.moves <= 6 && lvl >= 2) {
+        const trap = getTrapMove(board, game.moves, game.lastMove, castling, epTarget);
+        if (trap && Math.random() < 0.7) return trap;
+      }
       if (lvl === 4) return findBestMoveAB(board, "b", castling, epTarget, 3, 360, 0);
       const depth = lvl === 1 ? 1 : lvl === 2 ? 2 : 3;
       const budget = lvl === 1 ? 80 : lvl === 2 ? 150 : 240;
@@ -1329,10 +1380,18 @@
     }
     function clearActiveSaves() { localStorage.removeItem(STORAGE_KEYS.save); localStorage.removeItem(STORAGE_KEYS.onlineSave); updateResumeCard(); }
 
+    document.addEventListener("visibilitychange", () => {
+      game.lastClockTs = Date.now();
+      if (!document.hidden && game.mode === "online" && game.roomId && db && game.status === "active" && !isPaused && !game.paused) {
+        db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ lastClockTs: Date.now() }).catch(() => {});
+      }
+    });
+
     function startClockLoop() {
       clearInterval(clockInterval);
       clockInterval = setInterval(() => {
         if (game.status !== "active" || (game.mode === "online" && !game.roomReady)) return;
+        if (isPaused || game.paused) { game.lastClockTs = Date.now(); return; }
         const now = Date.now(), elapsed = Math.max(0, now - (game.lastClockTs || now));
         game.lastClockTs = now;
         if (game.turn === "w") game.wTime = Math.max(0, game.wTime - elapsed);
@@ -1343,6 +1402,40 @@
           settleMatch(loser === getMySide() ? "loss" : "win", "timeout"); renderBoard();
         }
       }, 500);
+    }
+
+    function toggleMatchPause() {
+      isPaused = !isPaused;
+      game.paused = isPaused;
+      game.lastClockTs = Date.now();
+      if (game.mode === "online" && game.roomId && db) {
+        db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ paused: isPaused, lastClockTs: Date.now(), updatedAt: Date.now() }).catch(() => {});
+      }
+      document.getElementById("btnPauseMatch").textContent = isPaused ? "▶ Продолжить" : "⏸ Пауза";
+      toast(isPaused ? "Партия на паузе" : "Игра возобновлена");
+    }
+
+    function toggleStreamMode() {
+      streamMode = !streamMode;
+      document.getElementById("btnStreamMode").textContent = streamMode ? "🎬 Стрим: ВКЛ" : "🎬 Стрим";
+      document.getElementById("debugBar")?.classList.toggle("hidden", streamMode || !adminUnlocked);
+      document.getElementById("adminCoachBox")?.classList.toggle("hidden", streamMode || !adminUnlocked);
+      toast(streamMode ? "Стрим-режим ВКЛ" : "Стрим-режим ВЫКЛ");
+    }
+
+    function requestRematch() {
+      const { baseMs } = parseTimeControl(game.tc || "3+0");
+      isPaused = false;
+      document.getElementById("btnPauseMatch").textContent = "⏸ Пауза";
+      if (game.mode === "online" && game.roomId && db) {
+        db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
+          board: boardToDb(initBoard()), castling: defaultCastling(), epTarget: null,
+          turn: "w", moves: 0, lastMove: null, wTime: baseMs, bTime: baseMs,
+          lastClockTs: Date.now(), drawOffer: null, paused: false, status: "active", winner: null, draw: null, endReason: null, updatedAt: Date.now()
+        }).catch(() => {});
+      } else {
+        startBotGame(null);
+      }
     }
 
     function updateClocksUI() {
@@ -1362,8 +1455,8 @@
         const diff = Math.max(12, Math.min(999, Date.now() - presenceCache[game.oppCid].ts));
         oppPingEl.textContent = `${Math.round(diff / 10)}ms`;
       } else oppPingEl.textContent = game.mode === "bot" ? "0ms" : "";
-      document.getElementById("myClockBar").classList.toggle("active-turn", game.turn === mySide && game.status === "active");
-      document.getElementById("oppClockBar").classList.toggle("active-turn", game.turn !== mySide && game.status === "active");
+      document.getElementById("myClockBar").classList.toggle("active-turn", game.turn === mySide && game.status === "active" && !isPaused && !game.paused);
+      document.getElementById("oppClockBar").classList.toggle("active-turn", game.turn !== mySide && game.status === "active" && !isPaused && !game.paused);
       document.getElementById("btnUndoBot").classList.toggle("hidden", !(game.mode === "bot" && game.status === "active" && game.undoStack.length > 0));
     }
 
@@ -1427,7 +1520,7 @@
       }
       const mover = prevBoard[fr]?.[fc]; if (!mover) return;
       const moverColor = mover[0];
-      const now = Date.now(), elapsed = Math.max(0, now - (game.lastClockTs || now));
+      const now = Date.now(), elapsed = (isPaused || game.paused) ? 0 : Math.max(0, now - (game.lastClockTs || now));
       if (moverColor === "w") game.wTime = Math.max(0, game.wTime - elapsed + game.incMs);
       else game.bTime = Math.max(0, game.bTime - elapsed + game.incMs);
       game.lastClockTs = now;
@@ -1530,7 +1623,7 @@
         if (game.lastMove && ((game.lastMove.fr === r && game.lastMove.fc === c) || (game.lastMove.tr === r && game.lastMove.tc === c))) sq.classList.add("last");
         if (pawnAtkSet.has(`${r},${c}`)) sq.classList.add("pawn-atk");
         if ((wInCheck && wKing && wKing[0] === r && wKing[1] === c) || (bInCheck && bKing && bKing[0] === r && bKing[1] === c)) sq.classList.add("in-check");
-        if (adminUnlocked && coachHint) {
+        if (adminUnlocked && coachHint && !streamMode) {
           if (coachHint.fr === r && coachHint.fc === c) sq.classList.add("hint-from");
           if (coachHint.tr === r && coachHint.tc === c) sq.classList.add("hint-to");
         }
@@ -1547,7 +1640,7 @@
       }
       wrap.replaceChildren(frag);
 
-      document.getElementById("turnBadge").textContent = game.turn === "w" ? "Ход белых" : "Ход чёрных";
+      document.getElementById("turnBadge").textContent = (isPaused || game.paused) ? "⏸ Пауза" : (game.turn === "w" ? "Ход белых" : "Ход чёрных");
       document.getElementById("moveCount").textContent = "Ходов: " + game.moves;
       document.getElementById("gameModeLabel").textContent = game.mode === "bot"
         ? (BOT_META[game.botLvl]?.name || `Бот · Ур.${game.botLvl}`)
@@ -1573,8 +1666,10 @@
     function renderGameControls() {
       const done = game.status !== "active";
       document.getElementById("activeControls").classList.toggle("hidden", done);
+      document.getElementById("liveExtrasControls").classList.toggle("hidden", done);
+      document.getElementById("postControls").classList.toggle("hidden", !done);
       document.getElementById("btnSkipPost").classList.toggle("hidden", !done);
-      document.getElementById("adminCoachBox").classList.toggle("hidden", !adminUnlocked);
+      document.getElementById("adminCoachBox").classList.toggle("hidden", streamMode || !adminUnlocked);
     }
 
     function pointToSquare(clientX, clientY) {
@@ -1601,7 +1696,11 @@
       const boardEl = document.getElementById("board"), ghost = document.getElementById("dragGhost");
       let dragStart = null, dragging = false;
       const setGhostPos = (x, y) => { ghost.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%) scale(1.22)`; };
-      const hideGhost = () => { dragging = false; dragStart = null; ghost.classList.add("hidden"); ghost.style.transform = "translate3d(-9999px, -9999px, 0) scale(1.22)"; };
+      const hideGhost = () => { dragging = false; isBoardDragging = false; dragStart = null; ghost.classList.add("hidden"); ghost.style.transform = "translate3d(-9999px, -9999px, 0) scale(1.22)"; };
+
+      boardEl.addEventListener("touchmove", (e) => {
+        if (dragging || isBoardDragging) e.preventDefault();
+      }, { passive: false });
 
       boardEl.addEventListener("pointerdown", (e) => {
         if (game.status !== "active") return;
@@ -1611,7 +1710,7 @@
         if (selected && legalMoves.some(([lr, lc]) => lr === sq.r && lc === sq.c)) { executeMove(selected[0], selected[1], sq.r, sq.c); return; }
         if (piece && piece[0] === mySide && game.turn === mySide) {
           selected = [sq.r, sq.c]; legalMoves = getSafeLegalMoves(game.board, sq.r, sq.c, game.castling, game.epTarget);
-          dragStart = { r: sq.r, c: sq.c, piece }; dragging = true;
+          dragStart = { r: sq.r, c: sq.c, piece }; dragging = true; isBoardDragging = true;
           ghost.innerHTML = pieceSvg(piece, false); setGhostPos(e.clientX, e.clientY); ghost.classList.remove("hidden");
           boardEl.setPointerCapture?.(e.pointerId); renderBoard();
         } else onSquareClick(sq.r, sq.c);
@@ -1628,6 +1727,7 @@
 
     const pinPopover = document.getElementById("pinPopover");
     document.getElementById("btnPinToggle").onclick = () => pinPopover.classList.toggle("hidden");
+    document.getElementById("btnPostPinToggle").onclick = () => pinPopover.classList.toggle("hidden");
     pinPopover.querySelectorAll(".pin-btn").forEach((btn) => {
       btn.onclick = () => {
         btn.classList.remove("jump");
@@ -1645,8 +1745,13 @@
       };
     });
 
-    // === НАБЛЮДАТЕЛЬ ЗА ТОПАМИ + ГОЛОСОВАНИЕ + СМС + ПИНЫ ===
+    // === НАБЛЮДАТЕЛЬ ЗА ТОПАМИ + СЧЁТЧИК ЗРИТЕЛЕЙ + ГОЛОСОВАНИЕ + СМС + ПИНЫ ===
     let specRoomId = null, specRoomRef = null, specRoomCb = null;
+
+    function setSpectatorCount(roomId, delta) {
+      if (!db || !roomId) return;
+      db.ref(`${DB_PATHS.rooms}/${roomId}/spectators`).transaction((n) => Math.max(0, (Number(n) || 0) + delta));
+    }
 
     function renderSpectateRoomsList() {
       const box = document.getElementById("spectateRoomsList");
@@ -1664,10 +1769,11 @@
         const votes = Object.values(r.spectatorVotes || {});
         const wV = votes.filter((v) => v === "w").length, bV = votes.filter((v) => v === "b").length;
         const st = r.status === "active" ? "🟢 Идёт" : "🏁 Завершена";
+        const viewers = Math.max(0, Number(r.spectators) || 0);
         return `<div class="spec-room">
           <div>
             <div style="font-weight:700">${r.whiteNick} (${r.whiteMmr || 0}) vs ${r.blackNick} (${r.blackMmr || 0})</div>
-            <div class="muted">${st} · ${r.tc || "3+0"} · 👍 ${wV}:${bV}</div>
+            <div class="muted">${st} · ${r.tc || "3+0"} · 👁 ${viewers} · 👍 ${wV}:${bV}</div>
           </div>
           <button class="btn" style="width:auto;padding:9px 14px" data-watch-room="${r.id}">Смотреть</button>
         </div>`;
@@ -1678,6 +1784,7 @@
     }
 
     function detachSpectateRoom() {
+      if (specRoomId) setSpectatorCount(specRoomId, -1);
       if (specRoomRef && specRoomCb) specRoomRef.off("value", specRoomCb);
       specRoomRef = null; specRoomCb = null; specRoomId = null;
       document.getElementById("spectateViewerCard").classList.add("hidden");
@@ -1711,12 +1818,14 @@
       if (!db || !roomId) return;
       detachSpectateRoom();
       specRoomId = roomId;
+      setSpectatorCount(roomId, 1);
       document.getElementById("spectateViewerCard").classList.remove("hidden");
       specRoomRef = db.ref(`${DB_PATHS.rooms}/${roomId}`);
       specRoomCb = (snap) => {
         const r = snap.val();
         if (!r) { toast("Комната закрыта"); detachSpectateRoom(); return; }
-        document.getElementById("specRoomTitle").textContent = `${r.status === "active" ? "🟢 Идёт" : "🏁 Финал"} · Ходов: ${r.moves || 0}`;
+        document.getElementById("specRoomTitle").textContent = `${r.status === "active" ? "🟢 Идёт" : "🏁 Финал"} · Ходов: ${r.moves || 0}${r.paused ? " · ⏸ Пауза" : ""}`;
+        document.getElementById("specViewersPill").textContent = `👁 ${Math.max(0, Number(r.spectators) || 0)}`;
         document.getElementById("specWhiteName").textContent = r.whiteNick || "Белые";
         document.getElementById("specBlackName").textContent = r.blackNick || "Чёрные";
         document.getElementById("specWhiteMmr").textContent = `${r.whiteMmr || 0} MMR`;
@@ -1761,14 +1870,26 @@
       };
     });
 
+    function canSendSpecSms(text) {
+      const clean = String(text || "").trim().replace(/\s+/g, " ");
+      if (!clean) return { ok: false, reason: "Пустое сообщение" };
+      if (clean.length > 120) return { ok: false, reason: "Слишком длинное СМС" };
+      const now = Date.now();
+      if (now - lastSpecSmsTs < 3000) return { ok: false, reason: `Антиспам: подождите ${Math.ceil((3000 - (now - lastSpecSmsTs)) / 1000)} сек` };
+      const norm = clean.toLowerCase();
+      if (norm === lastSpecSmsNorm) return { ok: false, reason: "Не повторяйте одно и то же СМС" };
+      if (/(.)\1{6,}/.test(norm)) return { ok: false, reason: "Слишком много повторов символов" };
+      return { ok: true, clean, norm, now };
+    }
+
     document.getElementById("btnSendSpecSms").onclick = () => {
       const inp = document.getElementById("inpSpecSms");
-      const text = inp.value.trim();
-      if (!text || !db || !specRoomId) return;
-      const now = Date.now();
-      const id = `sms_${cid}_${now}`;
-      db.ref(`${DB_PATHS.rooms}/${specRoomId}/spectatorChat`).push({ id, nick: me.nick, text, ts: now }).catch(() => {});
-      db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastSms`).set({ id, nick: me.nick, text, ts: now }).catch(() => {});
+      const check = canSendSpecSms(inp.value);
+      if (!check.ok || !db || !specRoomId) { if (!check.ok) toast(check.reason); return; }
+      lastSpecSmsTs = check.now; lastSpecSmsNorm = check.norm;
+      const id = `sms_${cid}_${check.now}`;
+      db.ref(`${DB_PATHS.rooms}/${specRoomId}/spectatorChat`).push({ id, nick: me.nick, text: check.clean, ts: check.now }).catch(() => {});
+      db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastSms`).set({ id, nick: me.nick, text: check.clean, ts: check.now }).catch(() => {});
       inp.value = "";
       toast("СМС отправлено игрокам");
     };
@@ -1811,7 +1932,7 @@
             whiteRank: whitePlayer.rank || getRank(whitePlayer.mmr ?? 0).cur.name,
             blackRank: blackPlayer.rank || getRank(blackPlayer.mmr ?? 0).cur.name,
             board: boardToDb(initBoard()), castling: defaultCastling(), epTarget: null, turn: "w", moves: 0, lastMove: null,
-            wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, status: "active", createdAt: Date.now(), updatedAt: Date.now()
+            wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, paused: false, spectators: 0, status: "active", createdAt: Date.now(), updatedAt: Date.now()
           });
           await Promise.all([
             db.ref(`${DB_PATHS.matches}/${cid}`).set({ roomId, color: myColor, tc }),
@@ -1831,13 +1952,13 @@
       if (!db) return;
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
       adminTT.clear();
-      clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastSeenSmsId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
+      clearTimeout(botMoveTimer); drawBusy = false; isPaused = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastSeenSmsId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
         id: roomId, mode: "online", botLvl: 1, tc, board: initBoard(), castling: defaultCastling(), epTarget: null,
         turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
-        roomReady: false, oppName: "Соперник", oppRank: "Новичок", oppMmr: 0, oppStreak: 0, oppCid: null,
+        paused: false, roomReady: false, oppName: "Соперник", oppRank: "Новичок", oppMmr: 0, oppStreak: 0, oppCid: null,
         roomId, myColor: color, wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, undoStack: []
       };
       persistLocalSave(); switchTab("game"); startClockLoop(); renderBoard();
@@ -1850,6 +1971,8 @@
         game.board = normalizeBoard(r.board); game.castling = normalizeCastling(r.castling);
         game.epTarget = Array.isArray(r.epTarget) ? r.epTarget : null;
         game.turn = r.turn === "b" ? "b" : "w"; game.moves = Number(r.moves) || 0; game.lastMove = r.lastMove || null;
+        game.paused = Boolean(r.paused); isPaused = game.paused;
+        document.getElementById("btnPauseMatch").textContent = isPaused ? "▶ Продолжить" : "⏸ Пауза";
         trackMaterialComeback();
         if (r.lastMove && prevBoard) {
           const movedPiece = game.board[r.lastMove.tr]?.[r.lastMove.tc];
@@ -1876,7 +1999,9 @@
         game.oppMmr = isWhiteMe ? (r.blackMmr ?? 0) : (r.whiteMmr ?? 0);
         game.oppStreak = isWhiteMe ? (r.blackStreak ?? 0) : (r.whiteStreak ?? 0);
         game.oppRank = isWhiteMe ? (r.blackRank || getRank(game.oppMmr).cur.name) : (r.whiteRank || getRank(game.oppMmr).cur.name);
-        if (r.status === "finished" && !game.settled) {
+        if (r.status === "active") {
+          game.settled = false; game.status = "active"; game.endReason = null; game.comeback = false;
+        } else if (r.status === "finished" && !game.settled) {
           if (r.draw) settleMatch("draw", "draw");
           else if (r.winner) settleMatch(r.winner === game.myColor ? "win" : "loss", r.endReason || "mate");
         }
@@ -1892,15 +2017,16 @@
     function startBotGame(savedGame = null) {
       if (onlineUnSub) onlineUnSub();
       adminTT.clear();
-      clearTimeout(botMoveTimer); lastCheckTurnKey = "";
+      clearTimeout(botMoveTimer); lastCheckTurnKey = ""; isPaused = false;
+      document.getElementById("btnPauseMatch").textContent = "⏸ Пауза";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       const meta = BOT_META[lvl] || BOT_META[1];
-      game = savedGame ? Object.assign({}, savedGame, { board: normalizeBoard(savedGame.board), castling: normalizeCastling(savedGame.castling), undoStack: Array.isArray(savedGame.undoStack) ? savedGame.undoStack : [], lastClockTs: Date.now(), settled: false }) : {
+      game = savedGame ? Object.assign({}, savedGame, { board: normalizeBoard(savedGame.board), castling: normalizeCastling(savedGame.castling), undoStack: Array.isArray(savedGame.undoStack) ? savedGame.undoStack : [], lastClockTs: Date.now(), settled: false, paused: false }) : {
         id: "bot_" + Date.now(), mode: "bot", botLvl: lvl, tc, board: initBoard(), castling: defaultCastling(), epTarget: null,
         turn: "w", moves: 0, lastMove: null, lastBadge: null, status: "active", endReason: null, settled: false, comeback: false, minMatBalance: 0,
-        roomReady: true, oppName: meta.name, oppRank: meta.rank, oppMmr: meta.mmr, oppStreak: meta.streak, oppCid: null,
+        paused: false, roomReady: true, oppName: meta.name, oppRank: meta.rank, oppMmr: meta.mmr, oppStreak: meta.streak, oppCid: null,
         roomId: null, myColor: "w", wTime: baseMs, bTime: baseMs, incMs, lastClockTs: Date.now(), drawOffer: null, undoStack: []
       };
       selected = null; legalMoves = []; persistLocalSave(); switchTab("game"); startClockLoop(); renderBoard(); scheduleAdminAutoPlay();
@@ -1912,6 +2038,7 @@
     backdrop.onclick = () => setDrawer(false);
 
     function switchTab(name) {
+      if (name !== "spectate" && specRoomId) detachSpectateRoom();
       for (const sec of document.querySelectorAll("main > section")) sec.classList.add("hidden");
       document.getElementById("tab-" + name).classList.remove("hidden");
       for (const btn of document.querySelectorAll(".drawer-item")) btn.classList.toggle("active", btn.dataset.tab === name);
@@ -1938,7 +2065,7 @@
       document.getElementById("accountStatus").textContent = accKey ? `Аккаунт: ${accKey}` : "Гость";
       document.getElementById("inpNick").value = me.nick; document.getElementById("selTheme").value = theme;
       document.getElementById("drawerAdminBtn").classList.toggle("hidden", !adminUnlocked);
-      document.getElementById("adminCoachBox").classList.toggle("hidden", !adminUnlocked);
+      document.getElementById("adminCoachBox").classList.toggle("hidden", streamMode || !adminUnlocked);
       updateDebugBar(); updateResumeCard();
     }
 
@@ -2012,6 +2139,10 @@
     document.getElementById("btnCancelQueue").onclick = cancelQueue;
     document.getElementById("btnBot").onclick = () => startBotGame(null);
     document.getElementById("btnResume").onclick = () => { try { const s = JSON.parse(localStorage.getItem(STORAGE_KEYS.save) || "null"); if (s?.status === "active") startBotGame(s); } catch (_) {} };
+
+    document.getElementById("btnPauseMatch").onclick = toggleMatchPause;
+    document.getElementById("btnStreamMode").onclick = toggleStreamMode;
+    document.getElementById("btnRematch").onclick = requestRematch;
 
     const resignModal = document.getElementById("resignModal");
     document.getElementById("btnResign").onclick = () => { if (game.status === "active") resignModal.classList.add("open"); };
