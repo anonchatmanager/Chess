@@ -583,7 +583,7 @@
       </div>
 
       <div id="adminCoachBox" class="card hidden">
-        <div class="h2">Подсказчик админа (TT + Alpha-Beta v2)</div>
+        <div class="h2">Подсказчик админа (TT + PVS + MAX)</div>
         <div class="muted" id="coachHintText">Нажмите «Лучший ход»</div>
         <div class="grid2" style="margin-top:8px">
           <button class="btn green" id="btnCoachHint">Лучший ход</button>
@@ -676,7 +676,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script>
-    const BUILD_TAG = "v2_20270101_patch_7_10_15_18_20_36";
+    const BUILD_TAG = "v2_20270101_full_max_admin_bot_pins";
     const ADMIN_CODE = "1985";
     const ROOM_TTL_MS = 1000 * 60 * 60 * 4;
 
@@ -731,6 +731,7 @@
     let presenceCache = {}, lastCheckTurnKey = "";
     let isPaused = false, streamMode = false, isBoardDragging = false;
     let lastSpecSmsTs = 0, lastSpecSmsNorm = "";
+    let lastBotPinTs = 0, botPinsInMatch = 0;
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -1008,6 +1009,40 @@
       setTimeout(() => el.remove(), 1600);
     }
 
+    function triggerBotPin(pin, force = false, reasonText = "") {
+      if (game.mode !== "bot") return;
+      const now = Date.now();
+      if (!force) {
+        if (botPinsInMatch >= 5) return;
+        if (now - lastBotPinTs < 3600) return;
+      }
+      lastBotPinTs = now;
+      botPinsInMatch += 1;
+      spawnPinFloat(pin);
+      toast(`🤖 ${game.oppName}: ${pin}${reasonText ? " · " + reasonText : ""}`);
+    }
+
+    function reactBotAfterPlayerMove(capturedPiece, wInCheck) {
+      if (game.mode !== "bot") return;
+      const badge = game.lastBadge;
+      if (capturedPiece && (capturedPiece[1] === "Q" || capturedPiece[1] === "R")) {
+        triggerBotPin("👎", false, "минус фигура");
+        return;
+      }
+      if (badge?.cls === "blunder") { triggerBotPin("👍", false, "зевок"); return; }
+      if (badge?.cls === "brilliant") { triggerBotPin("👎", false, "сильно"); return; }
+      if (wInCheck && game.moves > 4 && Math.random() < 0.45) triggerBotPin("👍", false, "давление");
+    }
+
+    function reactBotAfterBotMove(bBadge, wCheck, capturedByBot) {
+      if (game.mode !== "bot") return;
+      if (wCheck) { triggerBotPin("👎", false, "шах!"); return; }
+      if (bBadge?.cls === "brilliant") { triggerBotPin("gg", false, "красиво"); return; }
+      if (capturedByBot && (capturedByBot[1] === "Q" || capturedByBot[1] === "R") && Math.random() < 0.7) {
+        triggerBotPin("👍", false, "взятие");
+      }
+    }
+
     function spawnConfetti() {
       const colors = ["#22c55e", "#4f8cff", "#f59e0b", "#ec4899", "#a855f7"];
       for (let i = 0; i < 36; i++) {
@@ -1213,117 +1248,132 @@
       return { fr: m.fr, fc: m.fc, tr: m.tr, tc: m.tc, score: 120, reason: m.name };
     }
 
-    const adminTT = new Map();
+    // === МАКСИМАЛЬНЫЙ ДВИЖОК АДМИНА (TT + PVS + Killer/History + Null-Move + Quiescence) ===
+    const TT_EXACT = 0, TT_LOWER = 1, TT_UPPER = 2;
+    const adminTTv3 = new Map();
+    const killerMoves = Array.from({ length: 64 }, () => [null, null]);
+    const historyTable = new Map();
+
     function boardHash(board, side, castling, epTarget) {
       let s = side + "|";
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) s += (board[r]?.[c] || ".");
       s += `|${castling?.wK?1:0}${castling?.wQ?1:0}${castling?.bK?1:0}${castling?.bQ?1:0}|${epTarget ? epTarget.join(",") : "-"}`;
       return s;
     }
-    function scoreMoveOrder(board, p, fr, fc, tr, tc, epTarget) {
-      const target = board[tr]?.[tc];
-      let order = 0;
-      if (target) order += (PIECE_VAL[target[1]] || 0) * 14 - (PIECE_VAL[p[1]] || 0);
-      else if (p[1] === "P" && epTarget && epTarget[0] === tr && epTarget[1] === tc) order += 1100;
-      if (p[1] === "K" && Math.abs(tc - fc) === 2) order += 420;
-      order += CENTER_BONUS[tr][tc] * 1.5;
-      if (p[1] !== "K" && p[1] !== "P" && fr === (p[0] === "w" ? 7 : 0)) order += 55;
-      return order;
+    function moveKey(m) { return `${m.fr},${m.fc}->${m.tr},${m.tc}`; }
+    function isSameMove(a, b) { return a && b && a.fr === b.fr && a.fc === b.fc && a.tr === b.tr && a.tc === b.tc; }
+    function hasNonPawnMaterial(board, side) {
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+        const p = board[r]?.[c];
+        if (p && p[0] === side && p[1] !== "P" && p[1] !== "K") return true;
+      }
+      return false;
     }
-    function generateOrderedMoves(board, side, castling, epTarget, capturesOnly = false) {
-      const list = [];
+    function storeKiller(ply, m) {
+      if (m.isCap) return;
+      const slot = killerMoves[ply] || (killerMoves[ply] = [null, null]);
+      if (!isSameMove(slot[0], m)) { slot[1] = slot[0]; slot[0] = { fr: m.fr, fc: m.fc, tr: m.tr, tc: m.tc }; }
+    }
+    function orderMovesMax(board, side, castling, epTarget, ply, ttMove, capturesOnly = false) {
+      const list = [], killers = killerMoves[ply] || [];
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
         const p = board[r]?.[c]; if (!p || p[0] !== side) continue;
         for (const [tr, tc] of getSafeLegalMoves(board, r, c, castling, epTarget)) {
-          const isCap = Boolean(board[tr]?.[tc]) || (p[1] === "P" && epTarget && epTarget[0] === tr && epTarget[1] === tc);
+          const target = board[tr]?.[tc];
+          const isEp = p[1] === "P" && epTarget && epTarget[0] === tr && epTarget[1] === tc && !target;
+          const isCap = Boolean(target) || isEp;
           if (capturesOnly && !isCap) continue;
-          list.push({ fr: r, fc: c, tr, tc, isCap, target: board[tr]?.[tc], order: scoreMoveOrder(board, p, r, c, tr, tc, epTarget) });
+          const m = { fr: r, fc: c, tr, tc, isCap };
+          let prio = 0;
+          if (isSameMove(m, ttMove)) prio = 1_000_000;
+          else if (isCap) prio = 500_000 + (target ? (PIECE_VAL[target[1]] || 100) : 100) * 12 - (PIECE_VAL[p[1]] || 100);
+          else {
+            if (isSameMove(m, killers[0])) prio = 200_000;
+            else if (isSameMove(m, killers[1])) prio = 150_000;
+            prio += (historyTable.get(`${side}:${moveKey(m)}`) || 0);
+          }
+          if (p[1] === "K" && Math.abs(tc - fc) === 2) prio += 4000;
+          prio += CENTER_BONUS[tr][tc] * 2;
+          m.prio = prio;
+          list.push(m);
         }
       }
-      list.sort((a, b) => b.order - a.order);
+      list.sort((a, b) => b.prio - a.prio);
       return list;
     }
-    function quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, qDepth = 3) {
-      const standPat = evaluateBoard(board, rootSide);
-      if (qDepth <= 0 || Date.now() > deadline) return { score: standPat, exact: false };
-      const side = maximizing ? rootSide : (rootSide === "w" ? "b" : "w");
-      const caps = generateOrderedMoves(board, side, castling, epTarget, true);
-      if (!caps.length) return { score: standPat, exact: true };
-      let exact = true;
-      if (maximizing) {
-        if (standPat >= beta) return { score: beta, exact: false };
-        if (standPat > alpha) alpha = standPat;
-        for (const m of caps) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const res = quiescence(next.board, next.castling, next.nextEp, alpha, beta, false, rootSide, deadline, qDepth - 1);
-          if (!res.exact) exact = false;
-          if (res.score >= beta) return { score: beta, exact: false };
-          if (res.score > alpha) alpha = res.score;
-        }
-        return { score: alpha, exact };
-      } else {
-        if (standPat <= alpha) return { score: alpha, exact: false };
-        if (standPat < beta) beta = standPat;
-        for (const m of caps) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const res = quiescence(next.board, next.castling, next.nextEp, alpha, beta, true, rootSide, deadline, qDepth - 1);
-          if (!res.exact) exact = false;
-          if (res.score <= alpha) return { score: alpha, exact: false };
-          if (res.score < beta) beta = res.score;
-        }
-        return { score: beta, exact };
+    function quiescenceMax(board, side, castling, epTarget, alpha, beta, deadline, qPly = 0) {
+      const standPat = evaluateBoard(board, side);
+      if (standPat >= beta) return beta;
+      if (standPat > alpha) alpha = standPat;
+      if (qPly >= 6 || Date.now() > deadline) return alpha;
+      const caps = orderMovesMax(board, side, castling, epTarget, 32 + qPly, null, true);
+      for (const m of caps) {
+        if (Date.now() > deadline) break;
+        const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
+        const enemy = side === "w" ? "b" : "w";
+        const score = -quiescenceMax(next.board, enemy, next.castling, next.nextEp, -beta, -alpha, deadline, qPly + 1);
+        if (score >= beta) return beta;
+        if (score > alpha) alpha = score;
       }
+      return alpha;
     }
-    function alphaBeta(board, castling, epTarget, depth, alpha, beta, maximizing, rootSide, deadline) {
-      if (Date.now() > deadline) return { score: evaluateBoard(board, rootSide), exact: false };
-      if (depth === 0) return quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, 3);
-      const side = maximizing ? rootSide : (rootSide === "w" ? "b" : "w");
-      const key = boardHash(board, side, castling, epTarget);
-      const cached = adminTT.get(key);
-      if (cached && cached.exact && cached.depth >= depth) return { score: cached.score, exact: true };
-      const moves = generateOrderedMoves(board, side, castling, epTarget, false);
-      if (!moves.length) {
-        const s = isKingInCheck(board, side) ? (maximizing ? -99999 - depth * 200 : 99999 + depth * 200) : 0;
-        return { score: s, exact: true };
+    function searchMax(board, side, castling, epTarget, depth, alpha, beta, ply, deadline, allowNull = true) {
+      const enemy = side === "w" ? "b" : "w", inCheck = isKingInCheck(board, side);
+      if (inCheck) depth += 1;
+      if (depth <= 0 || Date.now() > deadline) return { score: quiescenceMax(board, side, castling, epTarget, alpha, beta, deadline, 0), move: null, aborted: Date.now() > deadline };
+      const hash = boardHash(board, side, castling, epTarget), ttEntry = adminTTv3.get(hash);
+      if (ttEntry && ttEntry.depth >= depth) {
+        if (ttEntry.flag === TT_EXACT) return { score: ttEntry.score, move: ttEntry.move, aborted: false };
+        if (ttEntry.flag === TT_LOWER && ttEntry.score > alpha) alpha = ttEntry.score;
+        if (ttEntry.flag === TT_UPPER && ttEntry.score < beta) beta = ttEntry.score;
+        if (alpha >= beta) return { score: ttEntry.score, move: ttEntry.move, aborted: false };
       }
-      let best, exact = true;
-      if (maximizing) {
-        best = -Infinity;
-        for (const m of moves) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, false, rootSide, deadline);
-          if (!res.exact) exact = false;
-          if (res.score > best) best = res.score;
-          if (best > alpha) alpha = best;
-          if (beta <= alpha) break;
+      if (allowNull && !inCheck && depth >= 3 && hasNonPawnMaterial(board, side)) {
+        const rDepth = depth - 1 - (depth >= 5 ? 2 : 1);
+        const nullRes = searchMax(board, enemy, castling, null, rDepth, -beta, -beta + 1, ply + 1, deadline, false);
+        if (!nullRes.aborted && -nullRes.score >= beta) return { score: beta, move: null, aborted: false };
+      }
+      const moves = orderMovesMax(board, side, castling, epTarget, ply, ttEntry?.move || null, false);
+      if (!moves.length) return { score: inCheck ? (-100000 + ply * 150) : 0, move: null, aborted: false };
+      let bestMove = moves[0], bestScore = -Infinity, flag = TT_UPPER, aborted = false;
+      for (let i = 0; i < moves.length; i++) {
+        if (Date.now() > deadline) { aborted = true; break; }
+        const m = moves[i], next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
+        let score;
+        if (i === 0) score = -searchMax(next.board, enemy, next.castling, next.nextEp, depth - 1, -beta, -alpha, ply + 1, deadline, true).score;
+        else {
+          const zw = -searchMax(next.board, enemy, next.castling, next.nextEp, depth - 1, -alpha - 1, -alpha, ply + 1, deadline, true).score;
+          score = (zw > alpha && zw < beta) ? -searchMax(next.board, enemy, next.castling, next.nextEp, depth - 1, -beta, -zw, ply + 1, deadline, true).score : zw;
         }
-      } else {
-        best = Infinity;
-        for (const m of moves) {
-          const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, true, rootSide, deadline);
-          if (!res.exact) exact = false;
-          if (res.score < best) best = res.score;
-          if (best < beta) beta = res.score;
-          if (beta <= alpha) break;
+        if (score > bestScore) {
+          bestScore = score; bestMove = m;
+          if (score > alpha) {
+            alpha = score; flag = TT_EXACT;
+            if (!m.isCap) {
+              storeKiller(ply, m);
+              const hk = `${side}:${moveKey(m)}`;
+              historyTable.set(hk, Math.min(50000, (historyTable.get(hk) || 0) + depth * depth * 40));
+            }
+          }
         }
+        if (alpha >= beta) { flag = TT_LOWER; if (!m.isCap) storeKiller(ply, m); break; }
       }
-      if (exact) {
-        if (adminTT.size > 40000) adminTT.clear();
-        adminTT.set(key, { depth, score: best, exact: true });
+      if (!aborted) {
+        if (adminTTv3.size > 60000) adminTTv3.clear();
+        adminTTv3.set(hash, { depth, score: bestScore, flag, move: bestMove });
       }
-      return { score: best, exact };
+      return { score: bestScore, move: bestMove, aborted };
     }
     function findBestMoveAB(board, side, castling, epTarget, depth = 3, budgetMs = 220, jitter = 3) {
-      const moves = generateOrderedMoves(board, side, castling, epTarget, false);
+      const moves = orderMovesMax(board, side, castling, epTarget, 0, null, false);
       if (!moves.length) return null;
       const deadline = Date.now() + budgetMs;
       let bestMove = moves[0], bestScore = -Infinity;
       for (const m of moves) {
         const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
         const noise = jitter > 0 ? (Math.random() * jitter * 2 - jitter) : 0;
-        const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline);
-        const score = res.score + noise;
+        const res = searchMax(next.board, side === "w" ? "b" : "w", next.castling, next.nextEp, depth - 1, -Infinity, Infinity, 1, deadline, true);
+        const score = -res.score + noise;
         if (score > bestScore) { bestScore = score; bestMove = m; }
         if (Date.now() > deadline) break;
       }
@@ -1340,27 +1390,22 @@
       return findBestMoveAB(board, "b", castling, epTarget, depth, budget, 3);
     }
     function computeAdminBestMove() {
-      const side = getMySide();
-      const myTime = side === "w" ? game.wTime : game.bTime;
-      const budgetMs = myTime < 20000 ? 220 : 800;
-      const moves = generateOrderedMoves(game.board, side, game.castling, game.epTarget, false);
-      if (!moves.length) return null;
+      const side = getMySide(), myTime = side === "w" ? game.wTime : game.bTime;
+      const budgetMs = myTime < 15000 ? 320 : (myTime < 60000 ? 900 : 1600);
       const deadline = Date.now() + budgetMs;
-      let bestMove = moves[0], bestScore = -Infinity;
-      for (let depth = 2; depth <= 4; depth++) {
-        let curBest = bestMove, curScore = -Infinity, completed = true;
-        for (const m of moves) {
-          if (Date.now() > deadline) { completed = false; break; }
-          const next = applyMoveOnBoard(game.board, m.fr, m.fc, m.tr, m.tc, game.castling, "Q", game.epTarget);
-          const enemy = side === "w" ? "b" : "w";
-          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline);
-          const mateBonus = (!hasAnySafeMove(next.board, enemy, next.castling, next.nextEp) && isKingInCheck(next.board, enemy)) ? 50000 : 0;
-          const score = res.score + mateBonus + (isKingInCheck(next.board, enemy) ? 35 : 0);
-          if (score > curScore) { curScore = score; curBest = m; }
+      let bestMove = null, bestScore = -Infinity, reachedDepth = 0;
+      for (let depth = 1; depth <= 6; depth++) {
+        let alpha = -Infinity, beta = Infinity;
+        if (depth >= 3 && Math.abs(bestScore) < 50000) { alpha = bestScore - 90; beta = bestScore + 90; }
+        let res = searchMax(game.board, side, game.castling, game.epTarget, depth, alpha, beta, 0, deadline, true);
+        if (!res.aborted && (res.score <= alpha || res.score >= beta)) {
+          res = searchMax(game.board, side, game.castling, game.epTarget, depth, -Infinity, Infinity, 0, deadline, true);
         }
-        if (completed || depth === 2) { bestMove = curBest; bestScore = curScore; }
+        if (res.move) { bestMove = res.move; bestScore = res.score; reachedDepth = depth; }
+        if (res.aborted || Date.now() > deadline - 60) break;
       }
-      return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: "Admin-TT-v2" };
+      if (!bestMove) return null;
+      return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: `Admin-MAX-d${reachedDepth}` };
     }
     function scheduleAdminAutoPlay() {
       clearTimeout(adminAutoPlayTimer);
@@ -1405,9 +1450,7 @@
     }
 
     function toggleMatchPause() {
-      isPaused = !isPaused;
-      game.paused = isPaused;
-      game.lastClockTs = Date.now();
+      isPaused = !isPaused; game.paused = isPaused; game.lastClockTs = Date.now();
       if (game.mode === "online" && game.roomId && db) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({ paused: isPaused, lastClockTs: Date.now(), updatedAt: Date.now() }).catch(() => {});
       }
@@ -1425,17 +1468,14 @@
 
     function requestRematch() {
       const { baseMs } = parseTimeControl(game.tc || "3+0");
-      isPaused = false;
-      document.getElementById("btnPauseMatch").textContent = "⏸ Пауза";
+      isPaused = false; document.getElementById("btnPauseMatch").textContent = "⏸ Пауза";
       if (game.mode === "online" && game.roomId && db) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
           board: boardToDb(initBoard()), castling: defaultCastling(), epTarget: null,
           turn: "w", moves: 0, lastMove: null, wTime: baseMs, bTime: baseMs,
           lastClockTs: Date.now(), drawOffer: null, paused: false, status: "active", winner: null, draw: null, endReason: null, updatedAt: Date.now()
         }).catch(() => {});
-      } else {
-        startBotGame(null);
-      }
+      } else startBotGame(null);
     }
 
     function updateClocksUI() {
@@ -1480,6 +1520,10 @@
       else if (outcome === "loss") { me.losses += 1; me.streak = 0; }
       me.history.unshift({ opp: game.oppName, outcome, reason, delta, comeback: game.comeback, ts: Date.now() });
       saveMe(); clearActiveSaves(); renderGameControls();
+      if (game.mode === "bot") {
+        const endPin = outcome === "win" ? (game.botLvl >= 4 ? "gg" : "👎") : "gg";
+        setTimeout(() => triggerBotPin(endPin, true, outcome === "win" ? "реванш?" : "конец"), 450);
+      }
       toast(`${outcome === "win" ? "Победа" : outcome === "loss" ? "Поражение" : "Ничья"} (${delta >= 0 ? "+" : ""}${delta} MMR)${game.comeback ? " · КАМБЭК!" : ""}`);
     }
 
@@ -1540,6 +1584,8 @@
       const isDraw = insuff || (ended && !inCheck);
       const winner = ended && !isDraw ? moverColor : null;
 
+      if (game.mode === "bot" && moverColor === "w" && !ended) reactBotAfterPlayerMove(res.captured, inCheck);
+
       if (game.mode === "online" && game.roomId && db) {
         db.ref(`${DB_PATHS.rooms}/${game.roomId}`).update({
           board: boardToDb(game.board), castling: game.castling, epTarget: game.epTarget,
@@ -1574,6 +1620,7 @@
           const wCheck = isKingInCheck(game.board, "w"), wCanMove = hasAnySafeMove(game.board, "w", game.castling, game.epTarget);
           const wInsuff = isInsufficientMaterial(game.board);
           if (!wCanMove || wInsuff) { settleMatch((wInsuff || !wCheck) ? "draw" : "loss", wInsuff ? "insufficient" : (wCheck ? "mate" : "stalemate")); renderBoard(); return; }
+          reactBotAfterBotMove(game.lastBadge, wCheck, bRes.captured);
           persistLocalSave(); renderBoard(); scheduleAdminAutoPlay();
         }, meta.delay);
       } else { persistLocalSave(); }
@@ -1698,9 +1745,7 @@
       const setGhostPos = (x, y) => { ghost.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%) scale(1.22)`; };
       const hideGhost = () => { dragging = false; isBoardDragging = false; dragStart = null; ghost.classList.add("hidden"); ghost.style.transform = "translate3d(-9999px, -9999px, 0) scale(1.22)"; };
 
-      boardEl.addEventListener("touchmove", (e) => {
-        if (dragging || isBoardDragging) e.preventDefault();
-      }, { passive: false });
+      boardEl.addEventListener("touchmove", (e) => { if (dragging || isBoardDragging) e.preventDefault(); }, { passive: false });
 
       boardEl.addEventListener("pointerdown", (e) => {
         if (game.status !== "active") return;
@@ -1730,9 +1775,7 @@
     document.getElementById("btnPostPinToggle").onclick = () => pinPopover.classList.toggle("hidden");
     pinPopover.querySelectorAll(".pin-btn").forEach((btn) => {
       btn.onclick = () => {
-        btn.classList.remove("jump");
-        void btn.offsetWidth;
-        btn.classList.add("jump");
+        btn.classList.remove("jump"); void btn.offsetWidth; btn.classList.add("jump");
         setTimeout(() => pinPopover.classList.add("hidden"), 220);
         const now = Date.now();
         if (now - lastPinSentTs < 1500) { toast("Не так быстро"); return; }
@@ -1759,11 +1802,7 @@
       if (!db || !dbOnline) { box.textContent = "Нет подключения к онлайн-комнатам"; return; }
       const rooms = Object.values(roomsCache || {})
         .filter((r) => r && r.whiteNick && r.blackNick)
-        .sort((a, b) => {
-          const scoreA = (a.status === "active" ? 1000000 : 0) + (Number(a.whiteMmr || 0) + Number(a.blackMmr || 0));
-          const scoreB = (b.status === "active" ? 1000000 : 0) + (Number(b.whiteMmr || 0) + Number(b.blackMmr || 0));
-          return scoreB - scoreA;
-        });
+        .sort((a, b) => ((b.status === "active" ? 1000000 : 0) + (Number(b.whiteMmr || 0) + Number(b.blackMmr || 0))) - ((a.status === "active" ? 1000000 : 0) + (Number(a.whiteMmr || 0) + Number(a.blackMmr || 0))));
       if (!rooms.length) { box.textContent = "Сейчас нет активных партий"; return; }
       box.innerHTML = rooms.slice(0, 15).map((r) => {
         const votes = Object.values(r.spectatorVotes || {});
@@ -1778,9 +1817,7 @@
           <button class="btn" style="width:auto;padding:9px 14px" data-watch-room="${r.id}">Смотреть</button>
         </div>`;
       }).join("");
-      box.querySelectorAll("[data-watch-room]").forEach((btn) => {
-        btn.onclick = () => attachSpectateRoom(btn.dataset.watchRoom);
-      });
+      box.querySelectorAll("[data-watch-room]").forEach((btn) => { btn.onclick = () => attachSpectateRoom(btn.dataset.watchRoom); });
     }
 
     function detachSpectateRoom() {
@@ -1792,12 +1829,10 @@
 
     function renderSpecBoard(r) {
       const wrap = document.getElementById("specBoard"); if (!wrap) return;
-      const board = normalizeBoard(r.board);
-      const frag = document.createDocumentFragment(), files = "abcdefgh";
+      const board = normalizeBoard(r.board), frag = document.createDocumentFragment(), files = "abcdefgh";
       const wKing = findKing(board, "w"), bKing = findKing(board, "b");
       const wCheck = isKingInCheck(board, "w"), bCheck = isKingInCheck(board, "b");
       if (r.status === "active" && (wCheck || bCheck)) triggerCheckFlash(true, "specCheckFlash");
-
       for (let vr = 0; vr < 8; vr++) for (let vc = 0; vc < 8; vc++) {
         const sq = document.createElement("div");
         sq.className = "sq " + ((vr + vc) % 2 === 0 ? "light" : "dark");
@@ -1808,8 +1843,7 @@
         let inner = piece ? pieceSvg(piece, false) : "";
         if (vc === 0) inner += `<span class="coord-rank">${8 - vr}</span>`;
         if (vr === 7) inner += `<span class="coord-file">${files[vc]}</span>`;
-        sq.innerHTML = inner;
-        frag.appendChild(sq);
+        sq.innerHTML = inner; frag.appendChild(sq);
       }
       wrap.replaceChildren(frag);
     }
@@ -1817,8 +1851,7 @@
     function attachSpectateRoom(roomId) {
       if (!db || !roomId) return;
       detachSpectateRoom();
-      specRoomId = roomId;
-      setSpectatorCount(roomId, 1);
+      specRoomId = roomId; setSpectatorCount(roomId, 1);
       document.getElementById("spectateViewerCard").classList.remove("hidden");
       specRoomRef = db.ref(`${DB_PATHS.rooms}/${roomId}`);
       specRoomCb = (snap) => {
@@ -1833,15 +1866,10 @@
         document.getElementById("specWhiteClock").textContent = formatClock(r.wTime ?? 180000);
         document.getElementById("specBlackClock").textContent = formatClock(r.bTime ?? 180000);
         renderSpecBoard(r);
-
         const votes = Object.values(r.spectatorVotes || {});
-        const wV = votes.filter((v) => v === "w").length, bV = votes.filter((v) => v === "b").length;
-        document.getElementById("specVoteStats").textContent = `Голоса: белые ${wV} · чёрные ${bV}`;
-
+        document.getElementById("specVoteStats").textContent = `Голоса: белые ${votes.filter((v) => v === "w").length} · чёрные ${votes.filter((v) => v === "b").length}`;
         const msgs = Object.values(r.spectatorChat || {}).sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-20);
-        document.getElementById("specChatList").innerHTML = msgs.length
-          ? msgs.map((m) => `<div class="spec-msg"><strong>${m.nick || "Зритель"}:</strong> ${m.text}</div>`).join("")
-          : `<div class="muted">Пока нет СМС</div>`;
+        document.getElementById("specChatList").innerHTML = msgs.length ? msgs.map((m) => `<div class="spec-msg"><strong>${m.nick || "Зритель"}:</strong> ${m.text}</div>`).join("") : `<div class="muted">Пока нет СМС</div>`;
       };
       specRoomRef.on("value", specRoomCb);
     }
@@ -1862,8 +1890,7 @@
     document.querySelectorAll("[data-spec-pin]").forEach((btn) => {
       btn.onclick = () => {
         if (!db || !specRoomId) return;
-        const now = Date.now();
-        const pin = btn.dataset.specPin;
+        const now = Date.now(), pin = btn.dataset.specPin;
         spawnPinFloat(pin);
         db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastPin`).set({ id: `spec_${cid}_${now}`, from: "spec", nick: me.nick, pin, ts: now }).catch(() => {});
         toast(`Пин ${pin} отправлен игрокам`);
@@ -1883,15 +1910,13 @@
     }
 
     document.getElementById("btnSendSpecSms").onclick = () => {
-      const inp = document.getElementById("inpSpecSms");
-      const check = canSendSpecSms(inp.value);
+      const inp = document.getElementById("inpSpecSms"), check = canSendSpecSms(inp.value);
       if (!check.ok || !db || !specRoomId) { if (!check.ok) toast(check.reason); return; }
       lastSpecSmsTs = check.now; lastSpecSmsNorm = check.norm;
       const id = `sms_${cid}_${check.now}`;
       db.ref(`${DB_PATHS.rooms}/${specRoomId}/spectatorChat`).push({ id, nick: me.nick, text: check.clean, ts: check.now }).catch(() => {});
       db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastSms`).set({ id, nick: me.nick, text: check.clean, ts: check.now }).catch(() => {});
-      inp.value = "";
-      toast("СМС отправлено игрокам");
+      inp.value = ""; toast("СМС отправлено игрокам");
     };
 
     let queueRef = null, matchSub = null, queueWatch = null, onQueueChange = null;
@@ -1900,8 +1925,7 @@
       if (queueWatch && onQueueChange) { queueWatch.off("value", onQueueChange); queueWatch = null; onQueueChange = null; }
       if (queueRef) { queueRef.remove().catch(() => {}); queueRef = null; }
       if (matchSub) { matchSub.off(); matchSub = null; }
-      document.getElementById("queueBox").classList.add("hidden");
-      document.getElementById("btnRanked").disabled = false;
+      document.getElementById("queueBox").classList.add("hidden"); document.getElementById("btnRanked").disabled = false;
     }
 
     function startRankedQueue() {
@@ -1951,7 +1975,7 @@
     function attachOnlineRoom(roomId, color, savedTc = null) {
       if (!db) return;
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
-      adminTT.clear();
+      adminTTv3.clear(); historyTable.clear();
       clearTimeout(botMoveTimer); drawBusy = false; isPaused = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastSeenSmsId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
@@ -1999,9 +2023,8 @@
         game.oppMmr = isWhiteMe ? (r.blackMmr ?? 0) : (r.whiteMmr ?? 0);
         game.oppStreak = isWhiteMe ? (r.blackStreak ?? 0) : (r.whiteStreak ?? 0);
         game.oppRank = isWhiteMe ? (r.blackRank || getRank(game.oppMmr).cur.name) : (r.whiteRank || getRank(game.oppMmr).cur.name);
-        if (r.status === "active") {
-          game.settled = false; game.status = "active"; game.endReason = null; game.comeback = false;
-        } else if (r.status === "finished" && !game.settled) {
+        if (r.status === "active") { game.settled = false; game.status = "active"; game.endReason = null; game.comeback = false; }
+        else if (r.status === "finished" && !game.settled) {
           if (r.draw) settleMatch("draw", "draw");
           else if (r.winner) settleMatch(r.winner === game.myColor ? "win" : "loss", r.endReason || "mate");
         }
@@ -2016,8 +2039,8 @@
 
     function startBotGame(savedGame = null) {
       if (onlineUnSub) onlineUnSub();
-      adminTT.clear();
-      clearTimeout(botMoveTimer); lastCheckTurnKey = ""; isPaused = false;
+      adminTTv3.clear(); historyTable.clear();
+      clearTimeout(botMoveTimer); lastCheckTurnKey = ""; isPaused = false; lastBotPinTs = 0; botPinsInMatch = 0;
       document.getElementById("btnPauseMatch").textContent = "⏸ Пауза";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
