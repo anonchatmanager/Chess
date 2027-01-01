@@ -230,7 +230,7 @@
     .move-flyer {
       position: fixed; z-index: 115; pointer-events: none; display: flex; align-items: center; justify-content: center;
       filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45));
-      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); will-change: transform;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); will-change: transform;
     }
     .move-flyer svg { width: 94%; height: 94%; }
     .move-flyer.flipped svg { transform: rotate(180deg); }
@@ -498,7 +498,7 @@
       </div>
 
       <div id="adminCoachBox" class="card hidden">
-        <div class="h2">Подсказчик админа (TT + Alpha-Beta)</div>
+        <div class="h2">Подсказчик админа (TT + Alpha-Beta v2)</div>
         <div class="muted" id="coachHintText">Нажмите «Лучший ход»</div>
         <div class="grid2" style="margin-top:8px">
           <button class="btn green" id="btnCoachHint">Лучший ход</button>
@@ -591,7 +591,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script>
-    const BUILD_TAG = "v2_20270101_3plus2_admin_tt";
+    const BUILD_TAG = "v2_20270101_instant_move_admin_v2";
     const ADMIN_CODE = "1985";
     const ROOM_TTL_MS = 1000 * 60 * 60 * 4;
 
@@ -635,10 +635,10 @@
     ];
 
     const BOT_META = {
-      1: { name: "Бот (Лёгкий)", rank: "Новичок", mmr: 200, streak: 1, delay: 520 },
-      2: { name: "Бот (Средний)", rank: "Любитель", mmr: 750, streak: 3, delay: 620 },
-      3: { name: "Бот (Сильный)", rank: "FM", mmr: 2900, streak: 5, delay: 720 },
-      4: { name: "Бот (Гроссмейстер)", rank: "GM", mmr: 5000, streak: 8, delay: 820 }
+      1: { name: "Бот (Лёгкий)", rank: "Новичок", mmr: 200, streak: 1, delay: 420 },
+      2: { name: "Бот (Средний)", rank: "Любитель", mmr: 750, streak: 3, delay: 500 },
+      3: { name: "Бот (Сильный)", rank: "FM", mmr: 2900, streak: 5, delay: 580 },
+      4: { name: "Бот (Гроссмейстер)", rank: "GM", mmr: 5000, streak: 8, delay: 650 }
     };
 
     let lastNetError = "нет", lastTapInfo = "-", roomSnapCount = 0, tapSeq = 0;
@@ -887,8 +887,8 @@
       flyer.style.transform = "translate3d(0,0,0)";
       flyer.innerHTML = pieceSvg(piece, false);
       document.body.appendChild(flyer);
-      requestAnimationFrame(() => { flyer.style.transform = `translate3d(${(tvc - fvc) * sqW}px, ${(tvr - fvr) * sqH}px, 0) scale(1.05)`; });
-      setTimeout(() => flyer.remove(), 260);
+      requestAnimationFrame(() => { flyer.style.transform = `translate3d(${(tvc - fvc) * sqW}px, ${(tvr - fvr) * sqH}px, 0) scale(1.04)`; });
+      setTimeout(() => flyer.remove(), 220);
     }
 
     function triggerCheckFlash(byMe) {
@@ -1063,14 +1063,24 @@
     }
 
     function evaluateBoard(board, side) {
+      const enemy = side === "w" ? "b" : "w";
       let score = 0;
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
         const p = board[r]?.[c]; if (!p) continue;
         let v = PIECE_VAL[p[1]] || 0;
-        if (p[1] === "P") v += (p[0] === "w" ? (6 - r) * 14 : (r - 1) * 14) + CENTER_BONUS[r][c] * 0.4;
+        if (p[1] === "P") v += (p[0] === "w" ? (6 - r) * 14 : (r - 1) * 14) + CENTER_BONUS[r][c] * 0.45;
         else if (p[1] !== "K") v += CENTER_BONUS[r][c];
-        score += p[0] === side ? v : -v;
+        const isMine = p[0] === side;
+        const attByEnemy = isSquareAttacked(board, r, c, isMine ? enemy : side);
+        if (attByEnemy && p[1] !== "K") {
+          const defByFriend = isSquareAttacked(board, r, c, p[0]);
+          const pen = defByFriend ? (PIECE_VAL[p[1]] || 0) * 0.25 : (PIECE_VAL[p[1]] || 0) * 0.72;
+          v -= pen;
+        }
+        score += isMine ? v : -v;
       }
+      if (isKingInCheck(board, enemy)) score += 38;
+      if (isKingInCheck(board, side)) score -= 42;
       return score;
     }
 
@@ -1096,10 +1106,11 @@
     function scoreMoveOrder(board, p, fr, fc, tr, tc, epTarget) {
       const target = board[tr]?.[tc];
       let order = 0;
-      if (target) order += (PIECE_VAL[target[1]] || 0) * 12 - (PIECE_VAL[p[1]] || 0);
+      if (target) order += (PIECE_VAL[target[1]] || 0) * 14 - (PIECE_VAL[p[1]] || 0);
       else if (p[1] === "P" && epTarget && epTarget[0] === tr && epTarget[1] === tc) order += 1100;
-      order += CENTER_BONUS[tr][tc] * 1.4;
-      if (p[1] !== "K" && p[1] !== "P" && fr === (p[0] === "w" ? 7 : 0)) order += 45;
+      if (p[1] === "K" && Math.abs(tc - fc) === 2) order += 420;
+      order += CENTER_BONUS[tr][tc] * 1.5;
+      if (p[1] !== "K" && p[1] !== "P" && fr === (p[0] === "w" ? 7 : 0)) order += 55;
       return order;
     }
 
@@ -1119,63 +1130,77 @@
 
     function quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, qDepth = 3) {
       const standPat = evaluateBoard(board, rootSide);
-      if (qDepth <= 0 || Date.now() > deadline) return standPat;
+      if (qDepth <= 0 || Date.now() > deadline) return { score: standPat, exact: false };
       const side = maximizing ? rootSide : (rootSide === "w" ? "b" : "w");
       const caps = generateOrderedMoves(board, side, castling, epTarget, true);
-      if (!caps.length) return standPat;
+      if (!caps.length) return { score: standPat, exact: true };
+      let exact = true;
       if (maximizing) {
-        if (standPat >= beta) return beta;
+        if (standPat >= beta) return { score: beta, exact: false };
         if (standPat > alpha) alpha = standPat;
         for (const m of caps) {
           const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const val = quiescence(next.board, next.castling, next.nextEp, alpha, beta, false, rootSide, deadline, qDepth - 1);
-          if (val >= beta) return beta;
-          if (val > alpha) alpha = val;
+          const res = quiescence(next.board, next.castling, next.nextEp, alpha, beta, false, rootSide, deadline, qDepth - 1);
+          if (!res.exact) exact = false;
+          if (res.score >= beta) return { score: beta, exact: false };
+          if (res.score > alpha) alpha = res.score;
         }
-        return alpha;
+        return { score: alpha, exact };
       } else {
-        if (standPat <= alpha) return alpha;
+        if (standPat <= alpha) return { score: alpha, exact: false };
         if (standPat < beta) beta = standPat;
         for (const m of caps) {
           const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const val = quiescence(next.board, next.castling, next.nextEp, alpha, beta, true, rootSide, deadline, qDepth - 1);
-          if (val <= alpha) return alpha;
-          if (val < beta) beta = val;
+          const res = quiescence(next.board, next.castling, next.nextEp, alpha, beta, true, rootSide, deadline, qDepth - 1);
+          if (!res.exact) exact = false;
+          if (res.score <= alpha) return { score: alpha, exact: false };
+          if (res.score < beta) beta = res.score;
         }
-        return beta;
+        return { score: beta, exact };
       }
     }
 
     function alphaBeta(board, castling, epTarget, depth, alpha, beta, maximizing, rootSide, deadline) {
-      if (Date.now() > deadline) return evaluateBoard(board, rootSide);
+      if (Date.now() > deadline) return { score: evaluateBoard(board, rootSide), exact: false };
       if (depth === 0) return quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, 3);
       const side = maximizing ? rootSide : (rootSide === "w" ? "b" : "w");
       const key = boardHash(board, side, castling, epTarget);
       const cached = adminTT.get(key);
-      if (cached && cached.depth >= depth) return cached.score;
+      if (cached && cached.exact && cached.depth >= depth) return { score: cached.score, exact: true };
 
       const moves = generateOrderedMoves(board, side, castling, epTarget, false);
-      if (!moves.length) return isKingInCheck(board, side) ? (maximizing ? -99999 - depth * 200 : 99999 + depth * 200) : 0;
+      if (!moves.length) {
+        const s = isKingInCheck(board, side) ? (maximizing ? -99999 - depth * 200 : 99999 + depth * 200) : 0;
+        return { score: s, exact: true };
+      }
 
-      let best;
+      let best, exact = true;
       if (maximizing) {
         best = -Infinity;
         for (const m of moves) {
           const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const val = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, false, rootSide, deadline);
-          if (val > best) best = val; if (best > alpha) alpha = best; if (beta <= alpha) break;
+          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, false, rootSide, deadline);
+          if (!res.exact) exact = false;
+          if (res.score > best) best = res.score;
+          if (best > alpha) alpha = best;
+          if (beta <= alpha) break;
         }
       } else {
         best = Infinity;
         for (const m of moves) {
           const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
-          const val = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, true, rootSide, deadline);
-          if (val < best) best = val; if (best < beta) beta = best; if (beta <= alpha) break;
+          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, true, rootSide, deadline);
+          if (!res.exact) exact = false;
+          if (res.score < best) best = res.score;
+          if (best < beta) beta = best;
+          if (beta <= alpha) break;
         }
       }
-      if (adminTT.size > 40000) adminTT.clear();
-      adminTT.set(key, { depth, score: best });
-      return best;
+      if (exact) {
+        if (adminTT.size > 40000) adminTT.clear();
+        adminTT.set(key, { depth, score: best, exact: true });
+      }
+      return { score: best, exact };
     }
 
     function findBestMoveAB(board, side, castling, epTarget, depth = 3, budgetMs = 220, jitter = 3) {
@@ -1186,7 +1211,8 @@
       for (const m of moves) {
         const next = applyMoveOnBoard(board, m.fr, m.fc, m.tr, m.tc, castling, "Q", epTarget);
         const noise = jitter > 0 ? (Math.random() * jitter * 2 - jitter) : 0;
-        const score = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline) + noise;
+        const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline);
+        const score = res.score + noise;
         if (score > bestScore) { bestScore = score; bestMove = m; }
         if (Date.now() > deadline) break;
       }
@@ -1203,7 +1229,7 @@
     function computeAdminBestMove() {
       const side = getMySide();
       const myTime = side === "w" ? game.wTime : game.bTime;
-      const budgetMs = myTime < 20000 ? 220 : 650;
+      const budgetMs = myTime < 20000 ? 220 : 800;
       const moves = generateOrderedMoves(game.board, side, game.castling, game.epTarget, false);
       if (!moves.length) return null;
 
@@ -1215,12 +1241,14 @@
           if (Date.now() > deadline) { completed = false; break; }
           const next = applyMoveOnBoard(game.board, m.fr, m.fc, m.tr, m.tc, game.castling, "Q", game.epTarget);
           const enemy = side === "w" ? "b" : "w";
-          const score = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline) + (isKingInCheck(next.board, enemy) ? 25 : 0);
+          const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, -Infinity, Infinity, false, side, deadline);
+          const mateBonus = (!hasAnySafeMove(next.board, enemy, next.castling, next.nextEp) && isKingInCheck(next.board, enemy)) ? 50000 : 0;
+          const score = res.score + mateBonus + (isKingInCheck(next.board, enemy) ? 35 : 0);
           if (score > curScore) { curScore = score; curBest = m; }
         }
         if (completed || depth === 2) { bestMove = curBest; bestScore = curScore; }
       }
-      return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: "Admin-TT-AB" };
+      return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: "Admin-TT-v2" };
     }
 
     function scheduleAdminAutoPlay() {
@@ -1230,7 +1258,7 @@
         if (!canAdminActNow() || !adminAutoPlay) return;
         const m = computeAdminBestMove(); if (!m) return;
         coachHint = m; executeMove(m.fr, m.fc, m.tr, m.tc);
-      }, 140);
+      }, 60);
     }
 
     function persistLocalSave() {
@@ -1342,7 +1370,6 @@
       }
       const mover = prevBoard[fr]?.[fc]; if (!mover) return;
       const moverColor = mover[0];
-      animateMoveSmooth(mover, fr, fc, tr, tc);
 
       const now = Date.now(), elapsed = Math.max(0, now - (game.lastClockTs || now));
       if (moverColor === "w") game.wTime = Math.max(0, game.wTime - elapsed + game.incMs);
@@ -1356,6 +1383,9 @@
       game.moves += 1; game.turn = moverColor === "w" ? "b" : "w"; game.drawOffer = null;
       trackMaterialComeback();
       selected = null; legalMoves = []; coachHint = null; lastNetError = "нет";
+
+      // Мгновенная отрисовка своего хода без задержки
+      renderBoard();
 
       const inCheck = isKingInCheck(game.board, game.turn), canMove = hasAnySafeMove(game.board, game.turn, game.castling, game.epTarget);
       const insuff = isInsufficientMaterial(game.board);
@@ -1399,7 +1429,7 @@
           if (!wCanMove || wInsuff) { settleMatch((wInsuff || !wCheck) ? "draw" : "loss", wInsuff ? "insufficient" : (wCheck ? "mate" : "stalemate")); renderBoard(); return; }
           persistLocalSave(); renderBoard(); scheduleAdminAutoPlay();
         }, meta.delay);
-      } else { persistLocalSave(); renderBoard(); }
+      } else { persistLocalSave(); }
     }
 
     document.getElementById("btnUndoBot").onclick = () => {
@@ -1618,6 +1648,7 @@
     function attachOnlineRoom(roomId, color, savedTc = null) {
       if (!db) return;
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
+      adminTT.clear();
       clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
@@ -1673,6 +1704,7 @@
 
     function startBotGame(savedGame = null) {
       if (onlineUnSub) onlineUnSub();
+      adminTT.clear();
       clearTimeout(botMoveTimer); lastCheckTurnKey = "";
       const lvl = Number(document.querySelector("#botChips .chip.active")?.dataset.lvl || 1);
       const tc = document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
