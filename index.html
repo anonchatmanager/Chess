@@ -312,6 +312,17 @@
       border: 1px solid var(--border); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1; word-break: break-all;
     }
     .lookup-box { margin-top: 10px; padding: 10px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); font-size: 13px; line-height: 1.55; word-break: break-word; }
+
+    .spec-room {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); margin-bottom: 8px;
+    }
+    .spec-chat-list {
+      max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      padding: 8px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); margin-bottom: 8px;
+    }
+    .spec-msg { font-size: 13px; line-height: 1.35; }
+    .spec-msg strong { color: #93c5fd; }
   </style>
 </head>
 <body>
@@ -330,6 +341,7 @@
   <aside id="drawerMenu" class="drawer">
     <div class="drawer-title">Меню Chess v2</div>
     <button class="drawer-item active" data-tab="play">🎮 Игра / Лобби</button>
+    <button class="drawer-item" data-tab="spectate">👁 Наблюдать за топами</button>
     <button class="drawer-item" data-tab="game">♟ Текущая доска</button>
     <button class="drawer-item" data-tab="rank">🏆 Рейтинг</button>
     <button class="drawer-item" data-tab="profile">👤 Профиль и настройки</button>
@@ -425,6 +437,7 @@
           <button class="chip" data-tc="10+0">10+0</button>
         </div>
         <button class="btn" id="btnRanked">Рейтинговый поиск (Онлайн)</button>
+        <button class="btn secondary" id="btnSpectateLobby" style="margin-top:8px">👁 Наблюдать за топами</button>
         <div id="queueBox" class="muted hidden" style="margin-top:8px">
           Поиск соперника... <button class="chip" id="btnCancelQueue">Отмена</button>
         </div>
@@ -437,6 +450,67 @@
           <button class="chip" data-lvl="4">Гроссмейстер (+50 / -30)</button>
         </div>
         <button class="btn secondary" id="btnBot">Играть с ботом</button>
+      </div>
+    </section>
+
+    <section id="tab-spectate" class="hidden">
+      <div class="card">
+        <div class="row" style="margin-bottom:8px">
+          <div class="h2" style="margin:0">👁 Топ-партии онлайн</div>
+          <button class="chip" id="btnRefreshSpectate">Обновить</button>
+        </div>
+        <div id="spectateRoomsList" class="muted">Загрузка активных партий...</div>
+      </div>
+
+      <div id="spectateViewerCard" class="card hidden">
+        <div class="row" style="margin-bottom:8px">
+          <div class="muted" id="specRoomTitle">Комната</div>
+          <button class="chip" id="btnLeaveSpectate">Выйти</button>
+        </div>
+        <div class="clock-bar">
+          <div class="clock-player">
+            <span id="specBlackName">Чёрные</span>
+            <span id="specBlackMmr" class="rank-tag">0 MMR</span>
+          </div>
+          <div class="clock-time" id="specBlackClock">03:00</div>
+        </div>
+        <div class="board-stage">
+          <div id="specCheckFlash" class="check-flash">ШАХ!</div>
+          <div id="specBoard" class="board-wrap"></div>
+        </div>
+        <div class="clock-bar bottom">
+          <div class="clock-player">
+            <span id="specWhiteName">Белые</span>
+            <span id="specWhiteMmr" class="rank-tag">0 MMR</span>
+          </div>
+          <div class="clock-time" id="specWhiteClock">03:00</div>
+        </div>
+
+        <div style="margin-top:12px">
+          <div class="muted" id="specVoteStats" style="margin-bottom:6px">Голоса: белые 0 · чёрные 0</div>
+          <div class="grid2">
+            <button class="btn green" id="btnVoteWhite">👍 За белых</button>
+            <button class="btn secondary" id="btnVoteBlack">👍 За чёрных</button>
+          </div>
+        </div>
+
+        <div style="margin-top:12px">
+          <div class="muted" style="margin-bottom:6px">Пины игрокам</div>
+          <div class="grid3">
+            <button class="btn secondary" data-spec-pin="👍">👍</button>
+            <button class="btn secondary" data-spec-pin="👎">👎</button>
+            <button class="btn secondary" data-spec-pin="gg">gg</button>
+          </div>
+        </div>
+
+        <div style="margin-top:12px">
+          <div class="muted" style="margin-bottom:6px">СМС игрокам (всплывает у них)</div>
+          <div id="specChatList" class="spec-chat-list"></div>
+          <div class="row">
+            <input id="inpSpecSms" maxlength="120" placeholder="Написать сообщение игрокам..." style="margin-top:0" />
+            <button class="btn" id="btnSendSpecSms" style="width:auto;padding:11px 16px">Отправить</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -591,7 +665,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script>
-    const BUILD_TAG = "v2_20270101_instant_move_admin_v2";
+    const BUILD_TAG = "v2_20270101_spectate_sms_votes";
     const ADMIN_CODE = "1985";
     const ROOM_TTL_MS = 1000 * 60 * 60 * 4;
 
@@ -642,13 +716,13 @@
     };
 
     let lastNetError = "нет", lastTapInfo = "-", roomSnapCount = 0, tapSeq = 0;
-    let lastPinSentTs = 0, lastSeenPinId = null, lastDrawOfferTs = 0, drawOffersCount = 0;
+    let lastPinSentTs = 0, lastSeenPinId = null, lastSeenSmsId = null, lastDrawOfferTs = 0, drawOffersCount = 0;
     let presenceCache = {}, lastCheckTurnKey = "";
 
     function toast(msg) {
       const el = document.getElementById("toast");
       el.textContent = msg; el.classList.remove("hidden");
-      clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add("hidden"), 2800);
+      clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add("hidden"), 3200);
     }
 
     function normNick(nick) { return String(nick || "").trim().toLowerCase().replace(/[^a-z0-9а-яё_-]/gi, ""); }
@@ -736,7 +810,7 @@
       db.ref(DB_PATHS.rooms).on("value", (s) => {
         roomsCache = s.val() || {};
         if (!ttlCleanedOnce) { ttlCleanedOnce = true; cleanupExpiredRoomsTTL(); }
-        renderAdminTickets(); updateResumeCard();
+        renderAdminTickets(); updateResumeCard(); renderSpectateRoomsList();
       });
       db.ref(DB_PATHS.bugs).on("value", (s) => { bugsCache = s.val() || {}; renderAdminTickets(); });
       db.ref(DB_PATHS.recovery).on("value", (s) => { recoveryCache = s.val() || {}; renderAdminTickets(); });
@@ -891,12 +965,12 @@
       setTimeout(() => flyer.remove(), 220);
     }
 
-    function triggerCheckFlash(byMe) {
-      const el = document.getElementById("checkFlash"); if (!el) return;
+    function triggerCheckFlash(byMe, targetId = "checkFlash") {
+      const el = document.getElementById(targetId); if (!el) return;
       el.classList.remove("show");
       void el.offsetWidth;
       el.classList.add("show");
-      toast(byMe ? "Вы поставили ШАХ!" : "ШАХ вашему королю!");
+      if (targetId === "checkFlash") toast(byMe ? "Вы поставили ШАХ!" : "ШАХ вашему королю!");
     }
 
     function spawnPinFloat(pin) {
@@ -1019,7 +1093,6 @@
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { const p = safeBoard[r][c]; if (p && p[0] === color && getSafeLegalMoves(safeBoard, r, c, castling, epTarget).length > 0) return true; }
       return false;
     }
-
     function isInsufficientMaterial(board) {
       const pieces = [];
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
@@ -1031,7 +1104,6 @@
       if (pieces.length === 2 && pieces[0].type === "B" && pieces[1].type === "B" && pieces[0].sq === pieces[1].sq) return true;
       return false;
     }
-
     function getPawnAttackSquares(board, r, c) {
       const p = board[r]?.[c]; if (!p || p[1] !== "P") return [];
       const dir = p[0] === "w" ? -1 : 1, res = [];
@@ -1056,7 +1128,6 @@
       }
       return bal;
     }
-
     function trackMaterialComeback() {
       const bal = materialBalance(game.board, getMySide());
       if (bal < game.minMatBalance) game.minMatBalance = bal;
@@ -1102,7 +1173,6 @@
       s += `|${castling?.wK?1:0}${castling?.wQ?1:0}${castling?.bK?1:0}${castling?.bQ?1:0}|${epTarget ? epTarget.join(",") : "-"}`;
       return s;
     }
-
     function scoreMoveOrder(board, p, fr, fc, tr, tc, epTarget) {
       const target = board[tr]?.[tc];
       let order = 0;
@@ -1113,7 +1183,6 @@
       if (p[1] !== "K" && p[1] !== "P" && fr === (p[0] === "w" ? 7 : 0)) order += 55;
       return order;
     }
-
     function generateOrderedMoves(board, side, castling, epTarget, capturesOnly = false) {
       const list = [];
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
@@ -1127,7 +1196,6 @@
       list.sort((a, b) => b.order - a.order);
       return list;
     }
-
     function quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, qDepth = 3) {
       const standPat = evaluateBoard(board, rootSide);
       if (qDepth <= 0 || Date.now() > deadline) return { score: standPat, exact: false };
@@ -1159,7 +1227,6 @@
         return { score: beta, exact };
       }
     }
-
     function alphaBeta(board, castling, epTarget, depth, alpha, beta, maximizing, rootSide, deadline) {
       if (Date.now() > deadline) return { score: evaluateBoard(board, rootSide), exact: false };
       if (depth === 0) return quiescence(board, castling, epTarget, alpha, beta, maximizing, rootSide, deadline, 3);
@@ -1167,13 +1234,11 @@
       const key = boardHash(board, side, castling, epTarget);
       const cached = adminTT.get(key);
       if (cached && cached.exact && cached.depth >= depth) return { score: cached.score, exact: true };
-
       const moves = generateOrderedMoves(board, side, castling, epTarget, false);
       if (!moves.length) {
         const s = isKingInCheck(board, side) ? (maximizing ? -99999 - depth * 200 : 99999 + depth * 200) : 0;
         return { score: s, exact: true };
       }
-
       let best, exact = true;
       if (maximizing) {
         best = -Infinity;
@@ -1192,7 +1257,7 @@
           const res = alphaBeta(next.board, next.castling, next.nextEp, depth - 1, alpha, beta, true, rootSide, deadline);
           if (!res.exact) exact = false;
           if (res.score < best) best = res.score;
-          if (best < beta) beta = best;
+          if (best < beta) beta = res.score;
           if (beta <= alpha) break;
         }
       }
@@ -1202,7 +1267,6 @@
       }
       return { score: best, exact };
     }
-
     function findBestMoveAB(board, side, castling, epTarget, depth = 3, budgetMs = 220, jitter = 3) {
       const moves = generateOrderedMoves(board, side, castling, epTarget, false);
       if (!moves.length) return null;
@@ -1218,21 +1282,18 @@
       }
       return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: `AB-d${depth}` };
     }
-
     function botChooseMove(board, lvl, castling, epTarget) {
       if (lvl === 4) return findBestMoveAB(board, "b", castling, epTarget, 3, 360, 0);
       const depth = lvl === 1 ? 1 : lvl === 2 ? 2 : 3;
       const budget = lvl === 1 ? 80 : lvl === 2 ? 150 : 240;
       return findBestMoveAB(board, "b", castling, epTarget, depth, budget, 3);
     }
-
     function computeAdminBestMove() {
       const side = getMySide();
       const myTime = side === "w" ? game.wTime : game.bTime;
       const budgetMs = myTime < 20000 ? 220 : 800;
       const moves = generateOrderedMoves(game.board, side, game.castling, game.epTarget, false);
       if (!moves.length) return null;
-
       const deadline = Date.now() + budgetMs;
       let bestMove = moves[0], bestScore = -Infinity;
       for (let depth = 2; depth <= 4; depth++) {
@@ -1250,7 +1311,6 @@
       }
       return { fr: bestMove.fr, fc: bestMove.fc, tr: bestMove.tr, tc: bestMove.tc, score: Math.round(bestScore), reason: "Admin-TT-v2" };
     }
-
     function scheduleAdminAutoPlay() {
       clearTimeout(adminAutoPlayTimer);
       if (!canAdminActNow() || !adminAutoPlay) return;
@@ -1293,18 +1353,15 @@
       document.getElementById("myRankBadge").textContent = getRank(me.mmr).cur.name;
       document.getElementById("oppName").textContent = game.oppName;
       document.getElementById("oppRankBadge").textContent = game.oppRank || "Новичок";
-
       const mySt = document.getElementById("myStreakBadge");
       mySt.textContent = `🔥 x${me.streak}`; mySt.classList.toggle("hidden", !(me.streak > 0));
       const oppSt = document.getElementById("oppStreakBadge");
       oppSt.textContent = `🔥 x${game.oppStreak || 0}`; oppSt.classList.toggle("hidden", !((game.oppStreak || 0) > 0));
-
       const oppPingEl = document.getElementById("oppPing");
       if (game.mode === "online" && game.oppCid && presenceCache[game.oppCid]?.ts) {
         const diff = Math.max(12, Math.min(999, Date.now() - presenceCache[game.oppCid].ts));
         oppPingEl.textContent = `${Math.round(diff / 10)}ms`;
       } else oppPingEl.textContent = game.mode === "bot" ? "0ms" : "";
-
       document.getElementById("myClockBar").classList.toggle("active-turn", game.turn === mySide && game.status === "active");
       document.getElementById("oppClockBar").classList.toggle("active-turn", game.turn !== mySide && game.status === "active");
       document.getElementById("btnUndoBot").classList.toggle("hidden", !(game.mode === "bot" && game.status === "active" && game.undoStack.length > 0));
@@ -1370,7 +1427,6 @@
       }
       const mover = prevBoard[fr]?.[fc]; if (!mover) return;
       const moverColor = mover[0];
-
       const now = Date.now(), elapsed = Math.max(0, now - (game.lastClockTs || now));
       if (moverColor === "w") game.wTime = Math.max(0, game.wTime - elapsed + game.incMs);
       else game.bTime = Math.max(0, game.bTime - elapsed + game.incMs);
@@ -1383,8 +1439,6 @@
       game.moves += 1; game.turn = moverColor === "w" ? "b" : "w"; game.drawOffer = null;
       trackMaterialComeback();
       selected = null; legalMoves = []; coachHint = null; lastNetError = "нет";
-
-      // Мгновенная отрисовка своего хода без задержки
       renderBoard();
 
       const inCheck = isKingInCheck(game.board, game.turn), canMove = hasAnySafeMove(game.board, game.turn, game.castling, game.epTarget);
@@ -1457,7 +1511,7 @@
         if (lastCheckTurnKey !== key) {
           lastCheckTurnKey = key;
           const checkedSide = wInCheck ? "w" : "b";
-          triggerCheckFlash(checkedSide !== mySide);
+          triggerCheckFlash(checkedSide !== mySide, "checkFlash");
         }
       }
 
@@ -1586,10 +1640,138 @@
         const pin = btn.dataset.pin;
         spawnPinFloat(pin);
         if (game.mode === "online" && game.roomId && db) {
-          db.ref(`${DB_PATHS.rooms}/${game.roomId}/lastPin`).set({ id: `${cid}_${now}`, from: game.myColor, pin, ts: now }).catch(() => {});
+          db.ref(`${DB_PATHS.rooms}/${game.roomId}/lastPin`).set({ id: `${cid}_${now}`, from: game.myColor, nick: me.nick, pin, ts: now }).catch(() => {});
         }
       };
     });
+
+    // === НАБЛЮДАТЕЛЬ ЗА ТОПАМИ + ГОЛОСОВАНИЕ + СМС + ПИНЫ ===
+    let specRoomId = null, specRoomRef = null, specRoomCb = null;
+
+    function renderSpectateRoomsList() {
+      const box = document.getElementById("spectateRoomsList");
+      if (!box) return;
+      if (!db || !dbOnline) { box.textContent = "Нет подключения к онлайн-комнатам"; return; }
+      const rooms = Object.values(roomsCache || {})
+        .filter((r) => r && r.whiteNick && r.blackNick)
+        .sort((a, b) => {
+          const scoreA = (a.status === "active" ? 1000000 : 0) + (Number(a.whiteMmr || 0) + Number(a.blackMmr || 0));
+          const scoreB = (b.status === "active" ? 1000000 : 0) + (Number(b.whiteMmr || 0) + Number(b.blackMmr || 0));
+          return scoreB - scoreA;
+        });
+      if (!rooms.length) { box.textContent = "Сейчас нет активных партий"; return; }
+      box.innerHTML = rooms.slice(0, 15).map((r) => {
+        const votes = Object.values(r.spectatorVotes || {});
+        const wV = votes.filter((v) => v === "w").length, bV = votes.filter((v) => v === "b").length;
+        const st = r.status === "active" ? "🟢 Идёт" : "🏁 Завершена";
+        return `<div class="spec-room">
+          <div>
+            <div style="font-weight:700">${r.whiteNick} (${r.whiteMmr || 0}) vs ${r.blackNick} (${r.blackMmr || 0})</div>
+            <div class="muted">${st} · ${r.tc || "3+0"} · 👍 ${wV}:${bV}</div>
+          </div>
+          <button class="btn" style="width:auto;padding:9px 14px" data-watch-room="${r.id}">Смотреть</button>
+        </div>`;
+      }).join("");
+      box.querySelectorAll("[data-watch-room]").forEach((btn) => {
+        btn.onclick = () => attachSpectateRoom(btn.dataset.watchRoom);
+      });
+    }
+
+    function detachSpectateRoom() {
+      if (specRoomRef && specRoomCb) specRoomRef.off("value", specRoomCb);
+      specRoomRef = null; specRoomCb = null; specRoomId = null;
+      document.getElementById("spectateViewerCard").classList.add("hidden");
+    }
+
+    function renderSpecBoard(r) {
+      const wrap = document.getElementById("specBoard"); if (!wrap) return;
+      const board = normalizeBoard(r.board);
+      const frag = document.createDocumentFragment(), files = "abcdefgh";
+      const wKing = findKing(board, "w"), bKing = findKing(board, "b");
+      const wCheck = isKingInCheck(board, "w"), bCheck = isKingInCheck(board, "b");
+      if (r.status === "active" && (wCheck || bCheck)) triggerCheckFlash(true, "specCheckFlash");
+
+      for (let vr = 0; vr < 8; vr++) for (let vc = 0; vc < 8; vc++) {
+        const sq = document.createElement("div");
+        sq.className = "sq " + ((vr + vc) % 2 === 0 ? "light" : "dark");
+        if (r.lastMove && (r.lastMove.fr === vr || r.lastMove.tr === vr || r.lastMove.fc === vc || r.lastMove.tc === vc)) sq.classList.add("lane");
+        if (r.lastMove && ((r.lastMove.fr === vr && r.lastMove.fc === vc) || (r.lastMove.tr === vr && r.lastMove.tc === vc))) sq.classList.add("last");
+        if ((wCheck && wKing && wKing[0] === vr && wKing[1] === vc) || (bCheck && bKing && bKing[0] === vr && bKing[1] === vc)) sq.classList.add("in-check");
+        const piece = board[vr]?.[vc];
+        let inner = piece ? pieceSvg(piece, false) : "";
+        if (vc === 0) inner += `<span class="coord-rank">${8 - vr}</span>`;
+        if (vr === 7) inner += `<span class="coord-file">${files[vc]}</span>`;
+        sq.innerHTML = inner;
+        frag.appendChild(sq);
+      }
+      wrap.replaceChildren(frag);
+    }
+
+    function attachSpectateRoom(roomId) {
+      if (!db || !roomId) return;
+      detachSpectateRoom();
+      specRoomId = roomId;
+      document.getElementById("spectateViewerCard").classList.remove("hidden");
+      specRoomRef = db.ref(`${DB_PATHS.rooms}/${roomId}`);
+      specRoomCb = (snap) => {
+        const r = snap.val();
+        if (!r) { toast("Комната закрыта"); detachSpectateRoom(); return; }
+        document.getElementById("specRoomTitle").textContent = `${r.status === "active" ? "🟢 Идёт" : "🏁 Финал"} · Ходов: ${r.moves || 0}`;
+        document.getElementById("specWhiteName").textContent = r.whiteNick || "Белые";
+        document.getElementById("specBlackName").textContent = r.blackNick || "Чёрные";
+        document.getElementById("specWhiteMmr").textContent = `${r.whiteMmr || 0} MMR`;
+        document.getElementById("specBlackMmr").textContent = `${r.blackMmr || 0} MMR`;
+        document.getElementById("specWhiteClock").textContent = formatClock(r.wTime ?? 180000);
+        document.getElementById("specBlackClock").textContent = formatClock(r.bTime ?? 180000);
+        renderSpecBoard(r);
+
+        const votes = Object.values(r.spectatorVotes || {});
+        const wV = votes.filter((v) => v === "w").length, bV = votes.filter((v) => v === "b").length;
+        document.getElementById("specVoteStats").textContent = `Голоса: белые ${wV} · чёрные ${bV}`;
+
+        const msgs = Object.values(r.spectatorChat || {}).sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-20);
+        document.getElementById("specChatList").innerHTML = msgs.length
+          ? msgs.map((m) => `<div class="spec-msg"><strong>${m.nick || "Зритель"}:</strong> ${m.text}</div>`).join("")
+          : `<div class="muted">Пока нет СМС</div>`;
+      };
+      specRoomRef.on("value", specRoomCb);
+    }
+
+    document.getElementById("btnSpectateLobby").onclick = () => { renderSpectateRoomsList(); switchTab("spectate"); };
+    document.getElementById("btnRefreshSpectate").onclick = () => renderSpectateRoomsList();
+    document.getElementById("btnLeaveSpectate").onclick = () => detachSpectateRoom();
+
+    function castSpectateVote(side) {
+      if (!db || !specRoomId) return;
+      db.ref(`${DB_PATHS.rooms}/${specRoomId}/spectatorVotes/${cid}`).set(side)
+        .then(() => toast(side === "w" ? "Голос за белых учтён" : "Голос за чёрных учтён"))
+        .catch(() => toast("Ошибка голосования"));
+    }
+    document.getElementById("btnVoteWhite").onclick = () => castSpectateVote("w");
+    document.getElementById("btnVoteBlack").onclick = () => castSpectateVote("b");
+
+    document.querySelectorAll("[data-spec-pin]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!db || !specRoomId) return;
+        const now = Date.now();
+        const pin = btn.dataset.specPin;
+        spawnPinFloat(pin);
+        db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastPin`).set({ id: `spec_${cid}_${now}`, from: "spec", nick: me.nick, pin, ts: now }).catch(() => {});
+        toast(`Пин ${pin} отправлен игрокам`);
+      };
+    });
+
+    document.getElementById("btnSendSpecSms").onclick = () => {
+      const inp = document.getElementById("inpSpecSms");
+      const text = inp.value.trim();
+      if (!text || !db || !specRoomId) return;
+      const now = Date.now();
+      const id = `sms_${cid}_${now}`;
+      db.ref(`${DB_PATHS.rooms}/${specRoomId}/spectatorChat`).push({ id, nick: me.nick, text, ts: now }).catch(() => {});
+      db.ref(`${DB_PATHS.rooms}/${specRoomId}/lastSms`).set({ id, nick: me.nick, text, ts: now }).catch(() => {});
+      inp.value = "";
+      toast("СМС отправлено игрокам");
+    };
 
     let queueRef = null, matchSub = null, queueWatch = null, onQueueChange = null;
     function cancelQueue() {
@@ -1649,7 +1831,7 @@
       if (!db) return;
       if (onlineUnSub) { onlineUnSub(); onlineUnSub = null; }
       adminTT.clear();
-      clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
+      clearTimeout(botMoveTimer); drawBusy = false; lastNetError = "нет"; roomSnapCount = 0; lastSeenPinId = null; lastSeenSmsId = null; lastDrawOfferTs = 0; drawOffersCount = 0; lastCheckTurnKey = "";
       const tc = savedTc || document.querySelector("#tcChips .chip.active")?.dataset.tc || "3+0";
       const { baseMs, incMs } = parseTimeControl(tc);
       game = {
@@ -1678,6 +1860,11 @@
         }
         if (r.lastPin && r.lastPin.id && r.lastPin.id !== lastSeenPinId && r.lastPin.from !== game.myColor) {
           lastSeenPinId = r.lastPin.id; spawnPinFloat(r.lastPin.pin);
+          if (r.lastPin.from === "spec") toast(`Пин от зрителя ${r.lastPin.nick || ""}: ${r.lastPin.pin}`);
+        }
+        if (r.lastSms && r.lastSms.id && r.lastSms.id !== lastSeenSmsId) {
+          lastSeenSmsId = r.lastSms.id;
+          toast(`📩 ${r.lastSms.nick || "Зритель"}: ${r.lastSms.text}`);
         }
         game.drawOffer = r.drawOffer || null;
         if (typeof r.wTime === "number") game.wTime = r.wTime;
@@ -1730,6 +1917,7 @@
       for (const btn of document.querySelectorAll(".drawer-item")) btn.classList.toggle("active", btn.dataset.tab === name);
       setDrawer(false); pinPopover.classList.add("hidden");
       if (name === "game") renderBoard();
+      if (name === "spectate") renderSpectateRoomsList();
     }
     for (const btn of document.querySelectorAll(".drawer-item")) btn.onclick = () => switchTab(btn.dataset.tab);
 
